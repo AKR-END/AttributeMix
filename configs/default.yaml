@@ -1,0 +1,34 @@
+# HD-CLIP-Gen M1 Configuration
+
+model:
+  name: "ViT-L-14"
+  pretrained: "openai"
+  # ViT-L/14: 24 layers, 16 heads, 1024-dim -> 64-dim per head
+  # 256 patches (16x16 grid for 224x224 input) + 1 CLS token = 257 tokens
+
+extraction:
+  num_last_layers: 4          # last N layers to extract from (ablation: 1 vs 4)
+  include_cls: false          # whether to include CLS token in spatial maps
+  output_dtype: "float16"     # save space
+
+grouping:
+  num_groups: 4               # K: number of property groups (ablation: 2, 4, 8)
+  property_names:
+    - "shape"
+    - "color"
+    - "texture"
+    - "scene"
+  num_probe_images: 2000      # images used for TextSpan head assignment
+
+data:
+  dataset: "laion-aesthetics-v2"
+  min_aesthetic_score: 5.0
+  image_size: 224             # CLIP input size
+  raw_data_dir: "/ssd_scratch/akr/data/laion-aesthetics"
+  features_dir: "/ssd_scratch/akr/data/features"
+  num_workers: 4
+  batch_size: 32
+  max_samples: 100000         # cap total images processed
+
+distributed:
+  num_gpus: 4
