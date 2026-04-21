@@ -251,67 +251,165 @@ class TextSpanGrouper:
 
         return scores
 
+    def _build_combined_text_bank(self):
+        """Stack all per-property text embeddings into a single bank.
+
+        Returns:
+            T: (N_texts, E_shared), L2-normalized
+            texts: list[str] of the original prompts (parallel to T)
+            labels: list[str] of property name for each prompt (parallel to T)
+        """
+        texts, labels, embs = [], [], []
+        for prop in self.grp_config.property_names:
+            for i, t in enumerate(PROPERTY_TEXT_BANK[prop]):
+                texts.append(t)
+                labels.append(prop)
+                embs.append(self.text_embeddings[prop][i])
+        T = torch.stack(embs).to(self.device)
+        return T, texts, labels
+
+    @torch.no_grad()
+    def _collect_head_matrices(self, probe_images, batch_size):
+        """Run probe images through the extractor and collect each head's
+        patch-averaged, shared-space output matrix M_{l,h} ∈ (N, E_shared).
+        """
+        N = probe_images.shape[0]
+        E_shared = self.visual_proj.shape[1]
+        layers = self.extractor.target_layers
+        H = self.extractor.num_heads
+        head_mats = {
+            (li, h): torch.empty(N, E_shared) for li in layers for h in range(H)
+        }
+        cursor = 0
+        for i in range(0, N, batch_size):
+            batch = probe_images[i : i + batch_size].to(self.device)
+            results = self.extractor.extract(batch)
+            B = batch.shape[0]
+            for li in layers:
+                feats = results[f"layer_{li}"].float()  # (B, H, P, E_v)
+                for h in range(H):
+                    v = feats[:, h].mean(dim=1) @ self.visual_proj  # (B, E_s)
+                    v = F.normalize(v, dim=-1)
+                    head_mats[(li, h)][cursor : cursor + B] = v.cpu()
+            cursor += B
+        return head_mats
+
     @torch.no_grad()
     def assign_heads(
         self,
         probe_images: torch.Tensor,
         batch_size: int = 32,
+        max_basis: int = 4,
+        min_variance_frac: float = 0.0,
     ) -> dict:
-        """
-        Run TextSpan over probe images to assign heads to property groups.
+        """Proper TextSpan: per-head greedy orthogonal text basis selection.
+
+        For each head, iteratively pick text directions that best explain the
+        residual variance of the head's output across probe images, then
+        Gram-Schmidt the residual against the selected direction.
 
         Args:
             probe_images: (N, 3, 224, 224) images for probing
-            batch_size: batch size for processing
+            batch_size: batch size for the extractor
+            max_basis: maximum number of text directions selected per head
+            min_variance_frac: stop early if next direction adds less than
+                this fraction of the head's total variance
 
         Returns:
             dict with:
-                "head_assignments": {layer_idx: {head_idx: property_name}}
-                "scores": full alignment score tensor
-                "confidence": per-head assignment confidence
+                "head_assignments": {layer_idx: {head_idx: dominant_property}}
+                "head_basis": {(layer_idx, head_idx): [(text_idx, property), ...]}
+                "text_bank": list of all prompts used (parallel to text_idx)
+                "text_labels": property label per prompt
+                "variance_explained": {(layer_idx, head_idx): fraction in [0, 1]}
         """
-        N = probe_images.shape[0]
-        all_scores = []
+        T, texts, labels = self._build_combined_text_bank()
+        T_cpu = T.cpu()
+        head_mats = self._collect_head_matrices(probe_images, batch_size)
 
-        for i in range(0, N, batch_size):
-            batch = probe_images[i : i + batch_size].to(self.device)
-            scores = self.compute_head_text_alignment(batch)
-            all_scores.append(scores)
-
-        # Average scores across all probe batches
-        avg_scores = torch.stack(all_scores).mean(dim=0)  # (L, H, K)
-
-        # Assign each head to its best-scoring property
-        best_props = avg_scores.argmax(dim=-1)  # (L, H)
-
+        head_basis = {}
         head_assignments = {}
-        confidence = {}
-        for l_idx, layer_global_idx in enumerate(self.extractor.target_layers):
-            head_assignments[layer_global_idx] = {}
-            confidence[layer_global_idx] = {}
-            for h in range(self.extractor.num_heads):
-                prop_idx = best_props[l_idx, h].item()
-                prop_name = self.grp_config.property_names[prop_idx]
-                head_assignments[layer_global_idx][h] = prop_name
+        variance_explained = {}
 
-                # Confidence: ratio of best score to second-best
-                sorted_scores = avg_scores[l_idx, h].sort(descending=True).values
-                conf = (sorted_scores[0] / (sorted_scores[1] + 1e-8)).item()
-                confidence[layer_global_idx][h] = conf
+        for li in self.extractor.target_layers:
+            head_assignments[li] = {}
+            for h in range(self.extractor.num_heads):
+                M = head_mats[(li, h)]  # (N, E_s)
+                total_var = float((M ** 2).sum().item()) + 1e-12
+                residual = M.clone()
+                selected, used = [], set()
+
+                for _ in range(max_basis):
+                    # Variance explained by each candidate direction
+                    scores = ((residual @ T_cpu.T) ** 2).sum(dim=0)  # (N_texts,)
+                    for u in used:
+                        scores[u] = -1.0
+                    best = int(scores.argmax().item())
+                    if scores[best].item() < min_variance_frac * total_var:
+                        break
+                    selected.append((best, labels[best]))
+                    used.add(best)
+                    # Gram-Schmidt on the residual against the chosen direction
+                    t = T_cpu[best]
+                    coef = residual @ t  # (N,)
+                    residual = residual - coef.unsqueeze(-1) * t.unsqueeze(0)
+
+                head_basis[(li, h)] = selected
+                variance_explained[(li, h)] = 1.0 - float(
+                    (residual ** 2).sum().item()
+                ) / total_var
+
+                # Dominant property = most common label in basis; ties broken
+                # by earliest selection (i.e., highest variance explained).
+                if selected:
+                    counts = {}
+                    for _, lab in selected:
+                        counts[lab] = counts.get(lab, 0) + 1
+                    max_count = max(counts.values())
+                    dominant = next(
+                        lab for _, lab in selected if counts[lab] == max_count
+                    )
+                else:
+                    dominant = self.grp_config.property_names[0]
+                head_assignments[li][h] = dominant
 
         return {
             "head_assignments": head_assignments,
-            "scores": avg_scores.cpu(),
-            "confidence": confidence,
+            "head_basis": head_basis,
+            "text_bank": texts,
+            "text_labels": labels,
+            "variance_explained": variance_explained,
         }
 
+    @torch.no_grad()
+    def materialize_text_directions(self, assignments: dict):
+        """Re-encode the saved text bank with the current CLIP text encoder
+        and return (T: (N_texts, E_shared), visual_proj: (E_visual, E_shared)).
+        Used by downstream code that loaded assignments from JSON.
+        """
+        texts = assignments["text_bank"]
+        tokens = self.tokenizer(texts).to(self.device)
+        embs = self.model.encode_text(tokens)
+        T = F.normalize(embs, dim=-1)
+        return T, self.visual_proj
+
     def save_assignments(self, assignments: dict, path: str):
-        """Save head assignments to JSON."""
-        # Convert tensor scores to list for JSON serialization
+        """Save head assignments + text basis to JSON."""
+        # Serialize basis / variance with string keys for JSON
+        basis_ser = {
+            f"{li}_{h}": [[int(t), str(lab)] for t, lab in v]
+            for (li, h), v in assignments["head_basis"].items()
+        }
+        var_ser = {
+            f"{li}_{h}": float(v)
+            for (li, h), v in assignments["variance_explained"].items()
+        }
         save_data = {
             "head_assignments": assignments["head_assignments"],
-            "confidence": assignments["confidence"],
-            "scores": assignments["scores"].tolist(),
+            "head_basis": basis_ser,
+            "variance_explained": var_ser,
+            "text_bank": assignments["text_bank"],
+            "text_labels": assignments["text_labels"],
             "config": {
                 "model_name": self.ext_config.model_name,
                 "num_last_layers": self.ext_config.num_last_layers,
@@ -327,18 +425,25 @@ class TextSpanGrouper:
 
     @staticmethod
     def load_assignments(path: str) -> dict:
-        """Load head assignments from JSON."""
+        """Load head assignments + text basis from JSON."""
         with open(path) as f:
             data = json.load(f)
-        # Convert string keys back to ints
         data["head_assignments"] = {
             int(k): {int(hk): hv for hk, hv in v.items()}
             for k, v in data["head_assignments"].items()
         }
-        data["confidence"] = {
-            int(k): {int(hk): hv for hk, hv in v.items()}
-            for k, v in data["confidence"].items()
-        }
+        if "head_basis" in data:
+            data["head_basis"] = {
+                (int(k.split("_")[0]), int(k.split("_")[1])): [
+                    (int(t), str(lab)) for t, lab in v
+                ]
+                for k, v in data["head_basis"].items()
+            }
+        if "variance_explained" in data:
+            data["variance_explained"] = {
+                (int(k.split("_")[0]), int(k.split("_")[1])): float(v)
+                for k, v in data["variance_explained"].items()
+            }
         return data
 
 
@@ -346,26 +451,81 @@ def get_property_feature_maps(
     head_features: dict,
     assignments: dict,
     property_names: list,
+    visual_proj: torch.Tensor = None,
+    text_bank: torch.Tensor = None,
 ) -> dict:
-    """
-    Given per-head features and head assignments, produce per-property
-    spatial feature maps by summing heads assigned to each property.
+    """Per-property spatial feature maps.
+
+    Two code paths:
+      - TextSpan (preferred, when assignments has "head_basis"): project each
+        patch's per-head output onto the selected property text directions and
+        sum across (layer, head, direction). Output lives in CLIP shared space
+        (E_shared), not the visual embedding space.
+      - Legacy fallback (only "head_assignments" present): sum head features
+        from heads with that property label. Output in E_visual.
 
     Args:
-        head_features: dict from CLIPHeadExtractor.extract()
-            {"layer_{i}": Tensor (B, H, P, E)}
-        assignments: dict with "head_assignments" key
+        head_features: {"layer_{i}": (B, H, P, E_visual)} from CLIPHeadExtractor
+        assignments: dict produced by TextSpanGrouper.assign_heads (or loaded)
         property_names: list of property names
+        visual_proj: (E_visual, E_shared) — required for TextSpan path
+        text_bank: (N_texts, E_shared), L2-normalized — required for TextSpan path
 
     Returns:
-        dict of {property_name: Tensor (B, P, E)} — summed across
-        all (layer, head) pairs assigned to that property.
+        {property_name: Tensor (B, P, E)} — E is E_shared for TextSpan path,
+        E_visual for legacy.
     """
+    if "head_basis" in assignments and visual_proj is not None and text_bank is not None:
+        return _get_property_maps_textspan(
+            head_features, assignments, property_names, visual_proj, text_bank
+        )
+    return _get_property_maps_legacy(head_features, assignments, property_names)
+
+
+def _get_property_maps_textspan(
+    head_features, assignments, property_names, visual_proj, text_bank
+):
+    head_basis = assignments["head_basis"]
+    sample_key = next(iter(head_features))
+    B, _, P, _ = head_features[sample_key].shape
+    device = head_features[sample_key].device
+    dtype = head_features[sample_key].dtype
+    E_shared = text_bank.shape[1]
+
+    visual_proj = visual_proj.to(device=device, dtype=dtype)
+    text_bank = text_bank.to(device=device, dtype=dtype)
+
+    property_maps = {
+        prop: torch.zeros(B, P, E_shared, device=device, dtype=dtype)
+        for prop in property_names
+    }
+
+    for layer_key, features in head_features.items():
+        layer_idx = int(layer_key.split("_")[1])
+        feats_shared = features.to(dtype) @ visual_proj  # (B, H, P, E_shared)
+        H = feats_shared.shape[1]
+        for h in range(H):
+            basis = head_basis.get((layer_idx, h), [])
+            if not basis:
+                continue
+            # Group selected directions by property, project once per group
+            by_prop = {}
+            for t_idx, lab in basis:
+                by_prop.setdefault(lab, []).append(t_idx)
+            for prop, idxs in by_prop.items():
+                if prop not in property_maps:
+                    continue
+                T_sub = text_bank[idxs]                      # (M, E_shared)
+                coefs = feats_shared[:, h] @ T_sub.T         # (B, P, M)
+                property_maps[prop] += coefs @ T_sub          # (B, P, E_shared)
+
+    return property_maps
+
+
+def _get_property_maps_legacy(head_features, assignments, property_names):
     head_map = assignments["head_assignments"]
     sample_key = next(iter(head_features))
-    B = head_features[sample_key].shape[0]
-    P = head_features[sample_key].shape[2]
-    E = head_features[sample_key].shape[3]
+    B, _, P, E = head_features[sample_key].shape
     device = head_features[sample_key].device
     dtype = head_features[sample_key].dtype
 
@@ -373,13 +533,11 @@ def get_property_feature_maps(
         prop: torch.zeros(B, P, E, device=device, dtype=dtype)
         for prop in property_names
     }
-
     for layer_key, features in head_features.items():
         layer_idx = int(layer_key.split("_")[1])
         if layer_idx not in head_map:
             continue
         for h, prop in head_map[layer_idx].items():
             if prop in property_maps:
-                property_maps[prop] += features[:, h]  # (B, P, E)
-
+                property_maps[prop] += features[:, h]
     return property_maps

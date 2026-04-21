@@ -128,10 +128,16 @@ class CLIPHeadExtractor(nn.Module):
         # Vectorized via einsum: for each head h,
         #   contrib_h = head_values[:, h] @ W_out[:, h*hd:(h+1)*hd].T
         # Reshape W_out to (E, H, hd), then einsum
-        W_out_heads = W_out.view(E, H, hd)
-        hv = head_values.permute(0, 2, 1, 3)  # (B, S, H, hd)
-        per_head = torch.einsum('bshd,ehd->bshe', hv, W_out_heads)  # (B, S, H, E)
-        per_head = per_head.permute(0, 2, 1, 3)  # (B, H, S, E)
+        # Per-head projection. The einsum 'bshd,ehd->bshe' materializes a
+        # large temporary on small cards; looping over heads keeps peak
+        # memory close to just the final (B, H, S, E) output.
+        W_out_heads = W_out.view(E, H, hd)  # (E, H, hd)
+        per_head = torch.empty(
+            B, H, S, E, device=head_values.device, dtype=head_values.dtype
+        )
+        for h in range(H):
+            # head_values[:, h]: (B, S, hd); W_out_heads[:, h]: (E, hd)
+            per_head[:, h] = head_values[:, h] @ W_out_heads[:, h].T
 
         # Add bias once (to head 0 by convention)
         per_head[:, 0] = per_head[:, 0] + b_out

@@ -109,12 +109,10 @@ def compute_disentanglement_metrics(
     avg_inter = np.mean(list(inter_sims.values())) if inter_sims else 0.0
     disentanglement = avg_intra / (avg_inter + 1e-8)
 
-    # Assignment confidence
-    confidences = []
-    for layer_conf in assignments.get("confidence", {}).values():
-        for conf in layer_conf.values():
-            confidences.append(conf)
-    avg_confidence = np.mean(confidences) if confidences else 0.0
+    # Average variance-explained by selected text basis per head (new TextSpan).
+    # Falls back to empty → 0.0 for legacy assignment files.
+    variance_vals = list(assignments.get("variance_explained", {}).values())
+    avg_confidence = float(np.mean(variance_vals)) if variance_vals else 0.0
 
     return {
         "intra_group_sim": intra_sims,

@@ -145,7 +145,7 @@ def main():
         run_textspan_probing(config, device, rank, data_dir, assignments_path)
 
     # Load assignments
-    from src.grouping.textspan import TextSpanGrouper
+    from src.grouping.textspan import TextSpanGrouper, GroupingConfig
     assignments = TextSpanGrouper.load_assignments(assignments_path)
     property_names = assignments["config"]["property_names"]
     log(rank, f"Loaded head assignments from {assignments_path}")
@@ -160,6 +160,22 @@ def main():
         device=device,
     )
     extractor = CLIPHeadExtractor(ext_config)
+
+    # Rehydrate the text basis + visual projection for TextSpan property maps.
+    # The grouper instantiates an extra full CLIP (text + visual) for text
+    # encoding — we only need the resulting tensors, so copy them out and
+    # drop the grouper to reclaim ~3 GB of GPU weights for the extractor.
+    grp_config = GroupingConfig(
+        num_groups=assignments["config"]["num_groups"],
+        property_names=property_names,
+        device=device,
+    )
+    grouper = TextSpanGrouper(ext_config, grp_config)
+    text_bank, visual_proj = grouper.materialize_text_directions(assignments)
+    text_bank = text_bank.detach().clone()
+    visual_proj = visual_proj.detach().clone()
+    del grouper
+    torch.cuda.empty_cache()
 
     # Create dataloader
     loader = create_laion_dataloader(
@@ -191,14 +207,20 @@ def main():
         # Extract per-head features
         head_features = extractor.extract(batch)
 
-        # Apply grouping to get per-property spatial maps
+        # Apply grouping to get per-property spatial maps (TextSpan projection).
         prop_maps = get_property_feature_maps(
-            head_features, assignments, property_names
+            head_features,
+            assignments,
+            property_names,
+            visual_proj=visual_proj,
+            text_bank=text_bank,
         )
 
-        # Accumulate into shard
+        # Accumulate into shard (move to CPU, then free GPU tensors).
         for prop in property_names:
             shard_data[prop].append(prop_maps[prop].cpu())
+        del head_features, prop_maps
+        torch.cuda.empty_cache()
 
         shard_count += batch.shape[0]
         total_images += batch.shape[0]

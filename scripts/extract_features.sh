@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH -A akr
-#SBATCH -n 8
+#SBATCH -n 7
 #SBATCH --gres=gpu:1
 #SBATCH --mem-per-cpu=8G
 #SBATCH --time=00:00:00
@@ -11,6 +11,8 @@ source /ssd_scratch/akr/envs/hdclip/bin/activate
 export NO_ALBUMENTATIONS_UPDATE=1
 export TRANSFORMERS_VERBOSITY=error
 export WANDB_MODE=disabled
+# Reduce CUDA allocator fragmentation on 11 GB cards (per PyTorch's hint).
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
 cd /home2/akr/HD-CLIP-Gen
 
@@ -21,8 +23,4 @@ else
 fi
 echo "Detected $NUM_GPUS GPUs"
 
-if [ "$NUM_GPUS" -eq 1 ]; then
-    python scripts/extract_features.py --config configs/default.yaml
-else
-    torchrun --nproc_per_node "$NUM_GPUS" scripts/extract_features.py --config configs/default.yaml
-fi
+python scripts/extract_features.py --config configs/default.yaml

@@ -27,7 +27,7 @@ data:
   raw_data_dir: "/ssd_scratch/akr/data/laion-aesthetics"
   features_dir: "/ssd_scratch/akr/data/features"
   num_workers: 4
-  batch_size: 32
+  batch_size: 8
   max_samples: 100000         # cap total images processed
 
 distributed:
