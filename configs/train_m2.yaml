@@ -1,0 +1,58 @@
+# HD-CLIP-Gen M2 training configuration.
+
+pretrained:
+  base_model: "runwayml/stable-diffusion-v1-5"
+  revision: null
+
+adapter:
+  property_names: [shape, color, texture, scene]
+  num_queries: 8          # Q per property; 4 props * 8 = 32 extra tokens per cross-attn layer
+  resampler_depth: 4
+  resampler_heads: 8
+  resampler_ff_mult: 4
+  scale: 1.0              # per-property scale at train time; learned=false => fixed
+  warm_start: true        # init to_k_ip / to_v_ip from UNet's text K/V
+
+data:
+  features_dir: "/ssd_scratch/akr/data/features"
+  shard_pattern: "shard_*.pt"
+  max_shards: null
+  cache_size: 2
+  dummy_shards: false     # set true on a no-GPU / no-data box for smoke test
+  dummy_len: 64
+
+dummy_provider:
+  # Placeholder VAE latents + empty captions, until M1 adds aligned latents+captions.
+  enabled: true
+  seed: 0
+
+training:
+  resolution: 512
+  batch_size_per_gpu: 2
+  grad_accum_steps: 8     # effective batch = 2 * 4 GPUs * 8 = 64
+  num_workers: 4
+  learning_rate: 1.0e-4
+  weight_decay: 1.0e-2
+  adam_betas: [0.9, 0.999]
+  adam_eps: 1.0e-8
+  max_grad_norm: 1.0
+  mixed_precision: "fp16"
+  gradient_checkpointing: true
+  max_train_steps: 50000
+  lr_scheduler: "constant"
+  lr_warmup_steps: 500
+  seed: 42
+  cfg_drop_image: 0.05
+  cfg_drop_text: 0.05
+  cfg_drop_both_extra: 0.05   # extra probability of dropping both on top of independent drops (matches IP-Adapter training)
+
+logging:
+  log_every: 50
+  save_every: 2500
+  report_to: "wandb"            # "wandb" or "tensorboard" or "none"
+  wandb_project: "hd-clip-gen"
+  run_name: null
+
+paths:
+  output_dir: "/ssd_scratch/eshaansharma/checkpoints/m2"
+  resume_from: null             # set to a checkpoint directory to resume

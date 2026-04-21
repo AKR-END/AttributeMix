@@ -205,3 +205,21 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# ---- HD-CLIP-Gen project ----
+# Nested reference repo (cloned inside working tree; not a submodule). Ignore
+# so the outer repo does not try to track or fight with its own .git.
+IP-Adapter/
+
+# Training artifacts and large files
+checkpoints/
+outputs/
+wandb/
+*.pt
+!configs/**/*.pt
+*.safetensors
+*.ckpt
+
+# Notebooks scratch
+scratch/
+*.ipynb
