@@ -6,9 +6,21 @@ Uses WebDataset for efficient streaming from .tar shards.
 
 import torch
 from torch.utils.data import DataLoader
+from torchvision import transforms
 import webdataset as wds
 from pathlib import Path
 from typing import Optional, Callable
+
+
+def make_vae_preprocess(size: int = 512):
+    """SD v1.5 VAE input preprocess: resize+center-crop to `size`, normalize
+    pixel values from [0, 1] to [-1, 1] (VAE expectation)."""
+    return transforms.Compose([
+        transforms.Resize(size, interpolation=transforms.InterpolationMode.BILINEAR),
+        transforms.CenterCrop(size),
+        transforms.ToTensor(),
+        transforms.Normalize([0.5, 0.5, 0.5], [0.5, 0.5, 0.5]),
+    ])
 
 
 def _sample_to_tensor(sample, preprocess):
@@ -22,6 +34,33 @@ def _sample_to_tensor(sample, preprocess):
     return None
 
 
+def _sample_to_dict(sample, clip_preprocess, vae_preprocess):
+    """Multi-preprocess variant: returns CLIP-preprocessed tensor, VAE-preprocessed
+    tensor, and the webdataset key so downstream code can map shard rows back
+    to source images."""
+    img = None
+    for k in ("jpg", "png", "jpeg", "webp"):
+        if k in sample and sample[k] is not None:
+            img = sample[k]
+            break
+    if img is None:
+        return None
+    try:
+        clip_t = clip_preprocess(img)
+        vae_t = vae_preprocess(img)
+    except Exception:
+        return None
+    return {"clip": clip_t, "vae": vae_t, "key": sample.get("__key__", "")}
+
+
+def _collate_dict(samples):
+    return {
+        "clip": torch.stack([s["clip"] for s in samples]),
+        "vae": torch.stack([s["vae"] for s in samples]),
+        "keys": [s["key"] for s in samples],
+    }
+
+
 def create_laion_dataloader(
     data_dir: str,
     preprocess: Callable,
@@ -30,18 +69,23 @@ def create_laion_dataloader(
     max_samples: Optional[int] = None,
     shuffle: bool = True,
     shardshuffle: int = 100,
+    vae_preprocess: Optional[Callable] = None,
 ) -> DataLoader:
     """
     Create a WebDataset dataloader for LAION-Aesthetics tar shards.
 
-    Yields batches of shape (batch_size, 3, 224, 224).
+    If vae_preprocess is None, yields tensors of shape (batch_size, 3, 224, 224).
+    If vae_preprocess is provided, yields dicts with keys:
+        "clip": (B, 3, 224, 224) — CLIP preprocessed
+        "vae":  (B, 3, H, W)     — VAE preprocessed (e.g., 512x512, [-1, 1])
+        "keys": list[str]        — webdataset __key__ per sample
     """
     shards = sorted(Path(data_dir).glob("*.tar"))
     if len(shards) == 0:
         raise FileNotFoundError(f"No .tar shards found in {data_dir}")
     shard_urls = [str(s) for s in shards]
 
-    dataset = (
+    base = (
         wds.WebDataset(
             shard_urls,
             shardshuffle=shardshuffle if shuffle else False,
@@ -49,9 +93,22 @@ def create_laion_dataloader(
             handler=wds.warn_and_continue,
         )
         .decode("pil", handler=wds.warn_and_continue)
-        .map(lambda s: _sample_to_tensor(s, preprocess), handler=wds.warn_and_continue)
-        .select(lambda x: x is not None)
     )
+
+    if vae_preprocess is None:
+        dataset = (
+            base
+            .map(lambda s: _sample_to_tensor(s, preprocess),
+                 handler=wds.warn_and_continue)
+            .select(lambda x: x is not None)
+        )
+    else:
+        dataset = (
+            base
+            .map(lambda s: _sample_to_dict(s, preprocess, vae_preprocess),
+                 handler=wds.warn_and_continue)
+            .select(lambda x: x is not None)
+        )
 
     if shuffle:
         dataset = dataset.shuffle(1000)
@@ -59,7 +116,10 @@ def create_laion_dataloader(
     if max_samples is not None:
         dataset = dataset.slice(max_samples)
 
-    dataset = dataset.batched(batch_size, collation_fn=torch.stack, partial=True)
+    if vae_preprocess is None:
+        dataset = dataset.batched(batch_size, collation_fn=torch.stack, partial=True)
+    else:
+        dataset = dataset.batched(batch_size, collation_fn=_collate_dict, partial=True)
 
     loader = wds.WebLoader(
         dataset,

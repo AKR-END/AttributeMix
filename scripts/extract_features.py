@@ -37,7 +37,12 @@ from src.grouping.textspan import (
     GroupingConfig,
     get_property_feature_maps,
 )
-from src.data.laion_dataset import create_laion_dataloader, create_probe_dataset
+from src.data.laion_dataset import (
+    create_laion_dataloader,
+    create_probe_dataset,
+    make_vae_preprocess,
+)
+from diffusers import AutoencoderKL
 
 
 def setup_distributed():
@@ -177,10 +182,25 @@ def main():
     del grouper
     torch.cuda.empty_cache()
 
-    # Create dataloader
+    # Load the SD v1.5 VAE so we can cache per-image latents alongside the
+    # property features. VAE is fp16 to keep GPU memory footprint small and
+    # to match the storage dtype used for the shards.
+    vae_size = int(config["data"].get("vae_image_size", 512))
+    vae = AutoencoderKL.from_pretrained(
+        "runwayml/stable-diffusion-v1-5",
+        subfolder="vae",
+        torch_dtype=torch.float16,
+    ).to(device).eval()
+    for p in vae.parameters():
+        p.requires_grad_(False)
+    vae_scale = float(getattr(vae.config, "scaling_factor", 0.18215))
+    log(rank, f"Loaded SD v1.5 VAE (image_size={vae_size}, scale={vae_scale})")
+
+    # Create dataloader — yields dicts {"clip", "vae", "keys"}
     loader = create_laion_dataloader(
         data_dir=data_dir,
         preprocess=extractor.get_preprocess(),
+        vae_preprocess=make_vae_preprocess(size=vae_size),
         batch_size=config["data"]["batch_size"],
         num_workers=config["data"]["num_workers"],
         max_samples=config["data"].get("max_samples"),
@@ -190,6 +210,8 @@ def main():
     # Extraction loop
     shard_idx = 0
     shard_data = {prop: [] for prop in property_names}
+    shard_data["latents"] = []
+    shard_keys: list = []
     shard_count = 0
     total_images = 0
     start_time = time.time()
@@ -197,15 +219,16 @@ def main():
     log(rank, "Starting feature extraction...")
 
     for batch_idx, batch in enumerate(tqdm(loader, disable=(rank != 0))):
-        if isinstance(batch, (list, tuple)):
-            batch = torch.stack(batch)
+        clip_batch = batch["clip"]
+        vae_batch = batch["vae"]
+        keys = batch["keys"]
 
         # Skip batches not assigned to this rank (simple round-robin)
         if batch_idx % world_size != rank:
             continue
 
         # Extract per-head features
-        head_features = extractor.extract(batch)
+        head_features = extractor.extract(clip_batch)
 
         # Apply grouping to get per-property spatial maps (TextSpan projection).
         prop_maps = get_property_feature_maps(
@@ -216,22 +239,36 @@ def main():
             text_bank=text_bank,
         )
 
+        # Encode the image into SD v1.5 latent space. Sampled once per image
+        # (standard practice for cached-latent SD finetuning). Scaled by
+        # vae.config.scaling_factor so downstream training sees the canonical
+        # latent distribution expected by the UNet.
+        with torch.no_grad():
+            vae_in = vae_batch.to(device=device, dtype=torch.float16)
+            posterior = vae.encode(vae_in).latent_dist
+            latents = posterior.sample() * vae_scale  # (B, 4, H/8, W/8) fp16
+
         # Accumulate into shard (move to CPU, then free GPU tensors).
         for prop in property_names:
             shard_data[prop].append(prop_maps[prop].cpu())
-        del head_features, prop_maps
+        shard_data["latents"].append(latents.cpu())
+        shard_keys.extend(keys)
+        del head_features, prop_maps, latents, vae_in
         torch.cuda.empty_cache()
 
-        shard_count += batch.shape[0]
-        total_images += batch.shape[0]
+        shard_count += clip_batch.shape[0]
+        total_images += clip_batch.shape[0]
 
         # Save shard when full
         if shard_count >= args.shard_size:
             _save_shard(
-                shard_data, property_names, features_dir, rank, shard_idx
+                shard_data, shard_keys, property_names,
+                features_dir, rank, shard_idx,
             )
             shard_idx += 1
             shard_data = {prop: [] for prop in property_names}
+            shard_data["latents"] = []
+            shard_keys = []
             shard_count = 0
             gc.collect()
 
@@ -247,7 +284,10 @@ def main():
 
     # Save remaining data
     if shard_count > 0:
-        _save_shard(shard_data, property_names, features_dir, rank, shard_idx)
+        _save_shard(
+            shard_data, shard_keys, property_names,
+            features_dir, rank, shard_idx,
+        )
         shard_idx += 1
 
     elapsed = time.time() - start_time
@@ -262,13 +302,18 @@ def main():
         dist.destroy_process_group()
 
 
-def _save_shard(shard_data, property_names, features_dir, rank, shard_idx):
-    """Save a shard of extracted features."""
+def _save_shard(
+    shard_data, shard_keys, property_names, features_dir, rank, shard_idx
+):
+    """Save a shard containing per-property maps, VAE latents, and source keys."""
     shard_path = Path(features_dir) / f"shard_{rank:02d}_{shard_idx:05d}.pt"
     save_dict = {}
     for prop in property_names:
         if shard_data[prop]:
             save_dict[prop] = torch.cat(shard_data[prop], dim=0)
+    if shard_data.get("latents"):
+        save_dict["latents"] = torch.cat(shard_data["latents"], dim=0)
+    save_dict["keys"] = list(shard_keys)
     torch.save(save_dict, shard_path)
     del save_dict
 

@@ -19,12 +19,17 @@ Each `.pt` file is a Python dict saved with `torch.save`:
 
 ```python
 {
-    "shape":   Tensor (N, 256, 768) fp16,
-    "color":   Tensor (N, 256, 768) fp16,
-    "texture": Tensor (N, 256, 768) fp16,
-    "scene":   Tensor (N, 256, 768) fp16,
+    "shape":   Tensor (N, 256, 768)   fp16,  # property maps (TextSpan-projected)
+    "color":   Tensor (N, 256, 768)   fp16,
+    "texture": Tensor (N, 256, 768)   fp16,
+    "scene":   Tensor (N, 256, 768)   fp16,
+    "latents": Tensor (N, 4, 64, 64)  fp16,  # SD v1.5 VAE latents, pre-scaled
+    "keys":    list[str] of length N,        # webdataset __key__ per row
 }
 ```
+
+The row index `i` aligns across all entries: `shape[i]`, `color[i]`, ...,
+`latents[i]`, `keys[i]` all refer to the **same image**.
 
 - `N` ≤ 1000 (final shard is partial; currently 68 images)
 - Total images: **~152,000**
@@ -38,7 +43,14 @@ shape_feats   = shard["shape"].float()      # (N, 256, 768)
 color_feats   = shard["color"].float()
 texture_feats = shard["texture"].float()
 scene_feats   = shard["scene"].float()
+latents       = shard["latents"].float()    # (N, 4, 64, 64) — already * scaling_factor
+keys          = shard["keys"]               # list[str], length N
 ```
+
+**Latents are pre-scaled.** They've already been multiplied by the VAE's
+`scaling_factor` (0.18215 for SD v1.5), so they are ready to be fed to the
+UNet as-is. Do **not** scale again. To decode back to an image:
+`img = vae.decode(latents / scaling_factor).sample`.
 
 ---
 
@@ -278,8 +290,9 @@ reference image(s).
 | Feature dim | 768 (CLIP shared space) |
 | Dtype | fp16 |
 | Total images | ~152,000 |
-| Total shards | 153 |
-| Per-shard size | ~1.5 GB |
+| Total shards | ~153 |
+| Per-shard size | ~1.5 GB (property maps) + ~32 MB (latents) + negligible (keys) |
+| VAE | `runwayml/stable-diffusion-v1-5`, subfolder `vae`, fp16, input 512×512, output (4, 64, 64), pre-scaled by 0.18215 |
 | Source | ViT-L/14 OpenAI, last 4 layers, K=4 groups, TextSpan orthogonal basis (≤ 4 dirs / head) |
 | Algorithm | Proper TextSpan (Gandelsman et al., 2024) — greedy orthogonal text-basis selection + text-direction projection |
 
