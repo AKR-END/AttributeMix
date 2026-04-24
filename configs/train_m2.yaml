@@ -10,27 +10,25 @@ adapter:
   resampler_depth: 4
   resampler_heads: 8
   resampler_ff_mult: 4
-  scale: 1.0              # per-property scale at train time; learned=false => fixed
+  scale: 1.0              # per-property scale at train time
   warm_start: true        # init to_k_ip / to_v_ip from UNet's text K/V
 
 data:
-  features_dir: "/ssd_scratch/akr/data/features"
+  features_dir: "/ssd_scratch/akr/features"
   shard_pattern: "shard_*.pt"
+  caption_index: "/ssd_scratch/akr/features/captions.json"   # built by scripts/build_caption_index.py
   max_shards: null
-  cache_size: 2
-  dummy_shards: false     # set true on a no-GPU / no-data box for smoke test
-  dummy_len: 64
-
-dummy_provider:
-  # Placeholder VAE latents + empty captions, until M1 adds aligned latents+captions.
-  enabled: true
-  seed: 0
+  # cache_size=1 is enough because ShardGroupedDistributedSampler visits rows
+  # within a shard contiguously — hit rate ~99.9%. Bumping higher just wastes RAM.
+  cache_size: 1
 
 training:
-  resolution: 512
-  batch_size_per_gpu: 2
-  grad_accum_steps: 8     # effective batch = 2 * 4 GPUs * 8 = 64
-  num_workers: 4
+  # Latents are pre-scaled and stored as (4, 64, 64) per M2_INPUT.md §1 -> SD v1.5 @ 512²
+  batch_size_per_gpu: 4
+  grad_accum_steps: 4     # effective batch = 4 gpus * 4 * 4 = 64
+  # num_workers: 2 × 4 ranks × 1 shard × 1.5 GB = 12 GB dataset RAM.
+  # Raising this hit an OOM kill during first-epoch startup on this node.
+  num_workers: 2
   learning_rate: 1.0e-4
   weight_decay: 1.0e-2
   adam_betas: [0.9, 0.999]
@@ -44,15 +42,14 @@ training:
   seed: 42
   cfg_drop_image: 0.05
   cfg_drop_text: 0.05
-  cfg_drop_both_extra: 0.05   # extra probability of dropping both on top of independent drops (matches IP-Adapter training)
 
 logging:
   log_every: 50
   save_every: 2500
-  report_to: "wandb"            # "wandb" or "tensorboard" or "none"
+  report_to: "wandb"            # "wandb" | "tensorboard" | "none"
   wandb_project: "hd-clip-gen"
   run_name: null
 
 paths:
   output_dir: "/ssd_scratch/eshaansharma/checkpoints/m2"
-  resume_from: null             # set to a checkpoint directory to resume
+  resume_from: null

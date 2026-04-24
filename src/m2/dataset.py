@@ -1,26 +1,29 @@
 """
 PropertyShardDataset — streams M1's per-property feature shards from disk.
 
-Shard layout (from M2_INPUT.md §1):
+Current shard format (M2_INPUT.md §1, as of commit 7c08c53):
 
-    /ssd_scratch/akr/data/features/shard_<rank:02d>_<idx:05d>.pt
-    -> dict[str -> Tensor(N, 256, 768) fp16]   for properties in
-       {shape, color, texture, scene}
+    /ssd_scratch/akr/features/shard_<rank:02d>_<idx:05d>.pt
+    -> {
+        "shape":   Tensor(N, 256, 768)  fp16,
+        "color":   Tensor(N, 256, 768)  fp16,
+        "texture": Tensor(N, 256, 768)  fp16,
+        "scene":   Tensor(N, 256, 768)  fp16,
+        "latents": Tensor(N, 4, 64, 64) fp16,   # pre-scaled by 0.18215
+        "keys":    list[str] length N,          # LAION __key__
+    }
 
-LIMITATION: M1's current shards contain ONLY property feature maps. They do
-NOT contain image IDs, VAE latents, or captions. Training SD v1.5 requires
-VAE latents (for the DDPM target) and captions (for the text stream). Until
-M1 adds those (or we run a separate alignment pass), this module returns
-*dummy* random latents and empty captions so the training loop still runs
-end-to-end. Swap `DummyLatentCaptionProvider` for a real provider when
-aligned latents + captions land.
+The dataset joins a separately-built caption index (key -> caption string),
+since captions don't live in the feature shards. If no caption index is
+provided, an empty caption is used (training still works; CFG drops text 5%).
+
+Build the caption index once with `scripts/build_caption_index.py`.
 """
 
-from dataclasses import dataclass
+import json
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-import random
 import torch
 from torch.utils.data import Dataset
 
@@ -28,19 +31,13 @@ from torch.utils.data import Dataset
 PROPERTY_NAMES_DEFAULT = ("shape", "color", "texture", "scene")
 
 
-@dataclass
-class ShardIndexEntry:
-    shard_path: str
-    local_idx: int
-
-
 class _LRUShardCache:
     def __init__(self, max_shards: int = 2):
         self.max_shards = max_shards
-        self._data: Dict[str, Dict[str, torch.Tensor]] = {}
+        self._data: Dict[str, dict] = {}
         self._order: List[str] = []
 
-    def get(self, path: str) -> Dict[str, torch.Tensor]:
+    def get(self, path: str) -> dict:
         if path in self._data:
             self._order.remove(path)
             self._order.append(path)
@@ -54,27 +51,25 @@ class _LRUShardCache:
         return shard
 
 
-class DummyLatentCaptionProvider:
-    """
-    Placeholder. Returns a random (4, 64, 64) latent and an empty caption for
-    every index. Deterministic per-index if `seed` is set — useful so the
-    same index always sees the same dummy target during sanity checks.
+_SHARD_COUNT_SIDECAR = "shard_counts.json"
 
-    Swap this out for a real provider that reads from an aligned latent+caption
-    shard set once M1 adds them (or a second extraction pass produces them).
-    """
 
-    def __init__(self, latent_shape: Tuple[int, int, int] = (4, 64, 64), seed: Optional[int] = 0):
-        self.latent_shape = latent_shape
-        self.seed = seed
+def _peek_shard(path: str) -> dict:
+    """mmap-load a shard so tensor bytes are paged in lazily; metadata
+    (shapes, dict structure) is available immediately."""
+    return torch.load(path, map_location="cpu", weights_only=False, mmap=True)
 
-    def __call__(self, global_idx: int) -> Tuple[torch.Tensor, str]:
-        if self.seed is not None:
-            g = torch.Generator().manual_seed(self.seed + int(global_idx))
-            latent = torch.randn(*self.latent_shape, generator=g)
-        else:
-            latent = torch.randn(*self.latent_shape)
-        return latent, ""
+
+def load_caption_index(path: Optional[str]) -> Dict[str, str]:
+    """Load a {laion_key: caption} dict from JSON. Returns {} if path is None
+    or the file is missing (training falls back to empty captions)."""
+    if not path:
+        return {}
+    p = Path(path)
+    if not p.exists():
+        return {}
+    with open(p, "r", encoding="utf-8") as f:
+        return json.load(f)
 
 
 class PropertyShardDataset(Dataset):
@@ -82,8 +77,9 @@ class PropertyShardDataset(Dataset):
     __getitem__ returns:
         {
           "prop_feats": {prop: Tensor(256, 768) float32},
-          "vae_latent": Tensor(4, 64, 64) float32,
+          "vae_latent": Tensor(4, 64, 64) float32  (already * 0.18215),
           "caption":    str,
+          "key":        str,
           "global_idx": int,
         }
     """
@@ -92,33 +88,84 @@ class PropertyShardDataset(Dataset):
         self,
         features_dir: str,
         property_names: Sequence[str] = PROPERTY_NAMES_DEFAULT,
-        latent_caption_provider=None,
+        caption_index_path: Optional[str] = None,
         max_shards: Optional[int] = None,
         cache_size: int = 2,
         shard_pattern: str = "shard_*.pt",
+        require_latents: bool = True,
+        require_keys: bool = True,
     ):
         self.features_dir = Path(features_dir)
         self.property_names = list(property_names)
-        self.provider = latent_caption_provider or DummyLatentCaptionProvider()
+        self.captions = load_caption_index(caption_index_path)
+        if caption_index_path and not self.captions:
+            print(
+                f"[PropertyShardDataset] WARNING: caption index {caption_index_path} "
+                f"missing or empty — training will use empty captions."
+            )
 
         shard_paths = sorted(str(p) for p in self.features_dir.glob(shard_pattern))
         if max_shards is not None:
             shard_paths = shard_paths[:max_shards]
         if len(shard_paths) == 0:
             raise FileNotFoundError(
-                f"No shards matching {shard_pattern} under {self.features_dir}. "
-                f"For a local dry-run, point features_dir at a directory with "
-                f"at least one .pt shard, or set dummy_shards=True in config."
+                f"No shards matching {shard_pattern} under {self.features_dir}."
             )
 
-        self.index: List[ShardIndexEntry] = []
+        # Cached row counts per shard. Loads ~instantly on re-runs and
+        # lets us skip touching the shard bodies at all during __init__.
+        sidecar = self.features_dir / _SHARD_COUNT_SIDECAR
+        counts: Dict[str, int] = {}
+        if sidecar.exists():
+            try:
+                with open(sidecar, "r") as f:
+                    counts = json.load(f)
+            except (json.JSONDecodeError, OSError):
+                counts = {}
+
+        self.index: List[Tuple[str, int]] = []
+        missing_latents = missing_keys = 0
+        new_counts: Dict[str, int] = {}
         for path in shard_paths:
-            # Peek at shape without keeping the shard in RAM.
-            peek = torch.load(path, map_location="cpu", weights_only=False)
-            n = peek[self.property_names[0]].shape[0]
-            del peek
+            rel = Path(path).name
+            if rel in counts and not (require_latents or require_keys):
+                # Sidecar hit AND we don't need to validate fields — skip peek.
+                n = counts[rel]
+            else:
+                peek = _peek_shard(path)
+                n = peek[self.property_names[0]].shape[0]
+                if "latents" not in peek:
+                    missing_latents += 1
+                    if require_latents:
+                        raise KeyError(
+                            f"Shard {path} has no 'latents' field. "
+                            f"Re-extract with updated scripts/extract_features.py "
+                            f"or set require_latents=False."
+                        )
+                if "keys" not in peek:
+                    missing_keys += 1
+                    if require_keys:
+                        raise KeyError(f"Shard {path} has no 'keys' field.")
+                del peek
+                new_counts[rel] = n
             for i in range(n):
-                self.index.append(ShardIndexEntry(path, i))
+                self.index.append((path, i))
+
+        if missing_latents:
+            print(f"[PropertyShardDataset] {missing_latents} shards missing latents")
+        if missing_keys:
+            print(f"[PropertyShardDataset] {missing_keys} shards missing keys")
+
+        # Write (or update) the sidecar so future __init__ calls skip the peeks
+        # entirely. Best-effort: racy multi-rank writes are harmless (same
+        # content); read-only feature dirs (e.g. owned by M1) are tolerated.
+        if new_counts:
+            merged = {**counts, **new_counts}
+            try:
+                with open(sidecar, "w") as f:
+                    json.dump(merged, f, indent=2, sort_keys=True)
+            except (PermissionError, OSError):
+                pass
 
         self._cache = _LRUShardCache(max_shards=cache_size)
 
@@ -126,71 +173,39 @@ class PropertyShardDataset(Dataset):
         return len(self.index)
 
     def __getitem__(self, idx: int) -> Dict:
-        entry = self.index[idx]
-        shard = self._cache.get(entry.shard_path)
+        path, li = self.index[idx]
+        shard = self._cache.get(path)
         prop_feats = {
-            p: shard[p][entry.local_idx].float().clone()
-            for p in self.property_names
+            p: shard[p][li].float().clone() for p in self.property_names
         }
-        vae_latent, caption = self.provider(idx)
+        vae_latent = shard["latents"][li].float().clone()
+        key = shard["keys"][li] if "keys" in shard else ""
+        caption = self.captions.get(key, "")
         return {
             "prop_feats": prop_feats,
             "vae_latent": vae_latent,
             "caption": caption,
-            "global_idx": idx,
-        }
-
-
-class DummyShardDataset(Dataset):
-    """
-    Fully-synthetic dataset for smoke tests on machines with no shards on disk.
-    Returns the exact same dict structure as PropertyShardDataset.
-    """
-
-    def __init__(
-        self,
-        length: int = 64,
-        property_names: Sequence[str] = PROPERTY_NAMES_DEFAULT,
-        latent_caption_provider=None,
-        feat_shape: Tuple[int, int] = (256, 768),
-        seed: int = 0,
-    ):
-        self.length = length
-        self.property_names = list(property_names)
-        self.feat_shape = feat_shape
-        self.seed = seed
-        self.provider = latent_caption_provider or DummyLatentCaptionProvider()
-
-    def __len__(self) -> int:
-        return self.length
-
-    def __getitem__(self, idx: int) -> Dict:
-        g = torch.Generator().manual_seed(self.seed + idx)
-        prop_feats = {
-            p: torch.randn(*self.feat_shape, generator=g) for p in self.property_names
-        }
-        vae_latent, caption = self.provider(idx)
-        return {
-            "prop_feats": prop_feats,
-            "vae_latent": vae_latent,
-            "caption": caption,
+            "key": key,
             "global_idx": idx,
         }
 
 
 def collate_fn(batch: List[Dict]) -> Dict:
-    """Stacks everything except caption (kept as list of str)."""
+    """Stacks tensors; keeps caption/key as lists."""
     property_names = list(batch[0]["prop_feats"].keys())
     prop_feats = {
-        p: torch.stack([b["prop_feats"][p] for b in batch], dim=0) for p in property_names
+        p: torch.stack([b["prop_feats"][p] for b in batch], dim=0)
+        for p in property_names
     }
     vae_latents = torch.stack([b["vae_latent"] for b in batch], dim=0)
     captions = [b["caption"] for b in batch]
+    keys = [b["key"] for b in batch]
     global_idxs = torch.tensor([b["global_idx"] for b in batch], dtype=torch.long)
     return {
         "prop_feats": prop_feats,
         "vae_latent": vae_latents,
         "caption": captions,
+        "key": keys,
         "global_idx": global_idxs,
     }
 
@@ -200,17 +215,15 @@ def cfg_dropout_(
     captions: List[str],
     p_drop_image: float,
     p_drop_text: float,
-    generator: Optional[random.Random] = None,
+    rng,
 ) -> Tuple[Dict[str, torch.Tensor], List[str]]:
     """
-    Per-sample independent classifier-free-guidance dropout.
+    Per-sample, independent classifier-free-guidance dropout.
+    With prob p_drop_image, zero ALL properties for that sample.
+    With prob p_drop_text, replace that sample's caption with "".
 
-    - With prob `p_drop_image`, zero out ALL property features for that sample.
-    - With prob `p_drop_text`, replace that sample's caption with "".
-
-    Mutates prop_feats in place; returns (prop_feats, captions) for convenience.
+    Mutates prop_feats in place.
     """
-    rng = generator or random
     B = next(iter(prop_feats.values())).shape[0]
     for b in range(B):
         if rng.random() < p_drop_image:
