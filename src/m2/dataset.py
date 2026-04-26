@@ -94,6 +94,7 @@ class PropertyShardDataset(Dataset):
         shard_pattern: str = "shard_*.pt",
         require_latents: bool = True,
         require_keys: bool = True,
+        exclude_shards: Optional[Sequence[str]] = None,
     ):
         self.features_dir = Path(features_dir)
         self.property_names = list(property_names)
@@ -105,6 +106,10 @@ class PropertyShardDataset(Dataset):
             )
 
         shard_paths = sorted(str(p) for p in self.features_dir.glob(shard_pattern))
+        if exclude_shards:
+            # Match by basename, so callers can list e.g. ['shard_00_00148.pt', ...]
+            excl = set(exclude_shards)
+            shard_paths = [p for p in shard_paths if Path(p).name not in excl]
         if max_shards is not None:
             shard_paths = shard_paths[:max_shards]
         if len(shard_paths) == 0:
@@ -216,18 +221,71 @@ def cfg_dropout_(
     p_drop_image: float,
     p_drop_text: float,
     rng,
+    p_drop_per_prop: float = 0.0,
+    subset_schedule: Optional[Dict[str, float]] = None,
 ) -> Tuple[Dict[str, torch.Tensor], List[str]]:
     """
-    Per-sample, independent classifier-free-guidance dropout.
-    With prob p_drop_image, zero ALL properties for that sample.
-    With prob p_drop_text, replace that sample's caption with "".
+    Per-sample classifier-free-guidance dropout. Two modes, picked by
+    `subset_schedule`:
 
+    A) Structured subset (recommended for disentanglement). When set, each
+       sample's mode is drawn from a categorical with keys:
+           all_on  : keep every property
+           single  : keep exactly one property (uniformly random which one)
+           double  : keep exactly two
+           triple  : keep exactly three
+           all_off : zero every property
+       Weights need not sum to 1 — they're normalized. `p_drop_per_prop`
+       and `p_drop_image` are ignored in this mode (the schedule already
+       covers all-off via 'all_off').
+
+    B) Independent Bernoulli (legacy / v1). When `subset_schedule` is None:
+       1) prob `p_drop_per_prop` to zero EACH property independently.
+       2) prob `p_drop_image` to zero ALL properties (overrides any partial).
+
+    In both modes, `p_drop_text` independently replaces the caption with "".
     Mutates prop_feats in place.
     """
     B = next(iter(prop_feats.values())).shape[0]
+    props = list(prop_feats.keys())
+    K = len(props)
+
+    if subset_schedule:
+        modes = list(subset_schedule.keys())
+        weights = [float(subset_schedule[m]) for m in modes]
+        for b in range(B):
+            mode = rng.choices(modes, weights=weights, k=1)[0]
+            if mode == "all_on":
+                pass
+            elif mode == "all_off":
+                for p in props:
+                    prop_feats[p][b].zero_()
+            elif mode == "single":
+                keep = rng.randrange(K)
+                for i, p in enumerate(props):
+                    if i != keep:
+                        prop_feats[p][b].zero_()
+            elif mode == "double":
+                keep_set = set(rng.sample(range(K), 2))
+                for i, p in enumerate(props):
+                    if i not in keep_set:
+                        prop_feats[p][b].zero_()
+            elif mode == "triple":
+                drop = rng.randrange(K)
+                prop_feats[props[drop]][b].zero_()
+            else:
+                raise ValueError(f"Unknown subset_schedule mode: {mode!r}")
+            if rng.random() < p_drop_text:
+                captions[b] = ""
+        return prop_feats, captions
+
     for b in range(B):
+        if p_drop_per_prop > 0.0:
+            for p in props:
+                if rng.random() < p_drop_per_prop:
+                    prop_feats[p][b].zero_()
         if rng.random() < p_drop_image:
-            for p in prop_feats:
+            for p in props:
                 prop_feats[p][b].zero_()
         if rng.random() < p_drop_text:
             captions[b] = ""

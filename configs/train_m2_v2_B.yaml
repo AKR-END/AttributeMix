@@ -1,0 +1,65 @@
+# M2 v2 — preset B: uniform over modes (each "kept count" gets equal mass).
+#
+# Single-prop becomes 20% (5% per specific head) — better disentanglement
+# pressure than preset A but still trains the all-on inference case.
+
+pretrained:
+  base_model: "runwayml/stable-diffusion-v1-5"
+  revision: null
+
+adapter:
+  property_names: [shape, color, texture, scene]
+  num_queries: 8
+  resampler_depth: 4
+  resampler_heads: 8
+  resampler_ff_mult: 4
+  scale: 1.0
+  warm_start: true
+
+data:
+  features_dir: "/ssd_scratch/akr/features"
+  shard_pattern: "shard_*.pt"
+  caption_index: "/ssd_scratch/akr/features/captions.json"
+  max_shards: null
+  cache_size: 1
+  exclude_shards:
+    - "shard_00_00148.pt"
+    - "shard_00_00149.pt"
+    - "shard_00_00150.pt"
+    - "shard_00_00151.pt"
+    - "shard_00_00152.pt"
+
+training:
+  batch_size_per_gpu: 4
+  grad_accum_steps: 4
+  num_workers: 2
+  learning_rate: 1.0e-4
+  weight_decay: 1.0e-2
+  adam_betas: [0.9, 0.999]
+  adam_eps: 1.0e-8
+  max_grad_norm: 1.0
+  mixed_precision: "fp16"
+  gradient_checkpointing: true
+  max_train_steps: 50000
+  lr_scheduler: "constant"
+  lr_warmup_steps: 500
+  seed: 42
+  cfg_drop_image: 0.0
+  cfg_drop_text: 0.1
+  cfg_drop_subset:
+    all_on:  0.20
+    single:  0.20
+    double:  0.20
+    triple:  0.20
+    all_off: 0.20
+
+logging:
+  log_every: 50
+  save_every: 2500
+  report_to: "wandb"
+  wandb_project: "hd-clip-gen"
+  run_name: "m2-v2-B-uniform-modes"
+
+paths:
+  output_dir: "/ssd_scratch/eshaansharma/checkpoints/m2_v2_B"
+  resume_from: null

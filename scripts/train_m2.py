@@ -170,6 +170,7 @@ def main():
         max_shards=d.get("max_shards"),
         cache_size=d.get("cache_size", 2),
         shard_pattern=d.get("shard_pattern", "shard_*.pt"),
+        exclude_shards=d.get("exclude_shards"),
     )
     if accelerator.is_main_process:
         print(f"Dataset size: {len(dataset):,}", flush=True)
@@ -290,6 +291,8 @@ def main():
                 captions,
                 p_drop_image=cfg["training"]["cfg_drop_image"],
                 p_drop_text=cfg["training"]["cfg_drop_text"],
+                p_drop_per_prop=cfg["training"].get("cfg_drop_per_prop", 0.0),
+                subset_schedule=cfg["training"].get("cfg_drop_subset"),
                 rng=rng,
             )
 

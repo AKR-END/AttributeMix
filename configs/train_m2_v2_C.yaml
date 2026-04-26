@@ -1,0 +1,65 @@
+# M2 v2 — preset C: single-prop heavy (most aggressive disentanglement).
+#
+# 40% single-prop = 10% per specific head. Triples almost ignored. Best
+# bet if A/B still show entangled heads.
+
+pretrained:
+  base_model: "runwayml/stable-diffusion-v1-5"
+  revision: null
+
+adapter:
+  property_names: [shape, color, texture, scene]
+  num_queries: 8
+  resampler_depth: 4
+  resampler_heads: 8
+  resampler_ff_mult: 4
+  scale: 1.0
+  warm_start: true
+
+data:
+  features_dir: "/ssd_scratch/akr/features"
+  shard_pattern: "shard_*.pt"
+  caption_index: "/ssd_scratch/akr/features/captions.json"
+  max_shards: null
+  cache_size: 1
+  exclude_shards:
+    - "shard_00_00148.pt"
+    - "shard_00_00149.pt"
+    - "shard_00_00150.pt"
+    - "shard_00_00151.pt"
+    - "shard_00_00152.pt"
+
+training:
+  batch_size_per_gpu: 4
+  grad_accum_steps: 4
+  num_workers: 2
+  learning_rate: 1.0e-4
+  weight_decay: 1.0e-2
+  adam_betas: [0.9, 0.999]
+  adam_eps: 1.0e-8
+  max_grad_norm: 1.0
+  mixed_precision: "fp16"
+  gradient_checkpointing: true
+  max_train_steps: 50000
+  lr_scheduler: "constant"
+  lr_warmup_steps: 500
+  seed: 42
+  cfg_drop_image: 0.0
+  cfg_drop_text: 0.1
+  cfg_drop_subset:
+    all_on:  0.15
+    single:  0.40
+    double:  0.20
+    triple:  0.10
+    all_off: 0.15
+
+logging:
+  log_every: 50
+  save_every: 2500
+  report_to: "wandb"
+  wandb_project: "hd-clip-gen"
+  run_name: "m2-v2-C-single-heavy"
+
+paths:
+  output_dir: "/ssd_scratch/eshaansharma/checkpoints/m2_v2_C"
+  resume_from: null
