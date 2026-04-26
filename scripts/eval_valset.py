@@ -23,6 +23,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from os.path import basename
 
 import torch
 from PIL import Image
@@ -39,6 +40,7 @@ from scripts.eval_checkpoint import (
     PROPERTY_NAMES, VARIANTS,
     _caption_cond, _caption_uncond, _mask_prop_feats,
     _generate_vanilla, generate, decode, _label_image,
+    fetch_image_from_tar, set_hd_scale,
 )
 
 
@@ -55,10 +57,22 @@ def parse_args():
     p.add_argument("--resampler_heads", type=int, default=8)
     p.add_argument("--resampler_ff_mult", type=int, default=4)
     p.add_argument("--scale", type=float, default=1.0)
-    p.add_argument("--steps", type=int, default=30)
+    p.add_argument("--steps", type=int, default=100)
     p.add_argument("--guidance", type=float, default=7.5)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="cuda")
+    p.add_argument("--shards_dir", default=None,
+                   help="If set, ignore the directory in each anchor's `shard` "
+                        "field and resolve the basename against this dir. Use "
+                        "to run a valset.json that was authored on a different "
+                        "machine / under a different shards layout.")
+    p.add_argument("--data_dir", default="/ssd_scratch/akr/data/laion-aesthetics",
+                   help="Directory of LAION tar shards; used to fetch the "
+                        "source image for each anchor's 'cond' panel.")
+    p.add_argument("--max_per_type", type=int, default=None,
+                   help="If set, keep only the first N anchors of each "
+                        "type (matched/cross/distractor). Useful for fast "
+                        "smoke tests over a subset of the val set.")
     return p.parse_args()
 
 
@@ -72,6 +86,15 @@ def main():
 
     valset = json.loads(Path(args.valset).read_text())
     anchors = valset["anchors"]
+    if args.max_per_type is not None:
+        seen: dict = {}
+        kept = []
+        for a in anchors:
+            t = a["type"]
+            seen[t] = seen.get(t, 0) + 1
+            if seen[t] <= args.max_per_type:
+                kept.append(a)
+        anchors = kept
     print(f"Loaded valset with {len(anchors)} anchors from {args.valset}")
 
     # Frozen SD v1.5 stack
@@ -115,46 +138,85 @@ def main():
         print(f"\n[{ai+1}/{len(anchors)}] {anchor['id']} ({anchor['type']})  "
               f"key={anchor['key']}  cap={anchor['caption'][:60]!r}", flush=True)
 
-        shard = _load_shard(anchor["shard"])
+        shard_path = (
+            os.path.join(args.shards_dir, basename(anchor["shard"]))
+            if args.shards_dir else anchor["shard"]
+        )
+        shard = _load_shard(shard_path)
         idx = anchor["idx"]
         prop_feats_full = {
             p: shard[p][idx].unsqueeze(0).to(device, dtype=dtype) for p in PROPERTY_NAMES
         }
         caption = anchor["caption"]
+        text_encoder.to(device)
         text_cond = _caption_cond(tokenizer, text_encoder, caption, device)
         text_uncond = _caption_uncond(tokenizer, text_encoder, device)
+        text_encoder.to("cpu")
+        vae.to("cpu")
+        torch.cuda.empty_cache()
 
         panels = []
+        # Lead each anchor's grid with the conditioning source image (if found).
+        src_img = fetch_image_from_tar(shard_path, anchor["key"], args.data_dir)
+        if src_img is not None:
+            src_resized = src_img.resize((512, 512), Image.LANCZOS)
+            panels.append(("cond", src_resized))
+        else:
+            print(f"  [source] cond image missing for {anchor['id']}", flush=True)
+
         for variant in VARIANTS:
             if variant == "vanilla":
-                unet.set_attn_processor(vanilla_attn_procs)
+                # Pass fresh dict copies — diffusers' set_attn_processor
+                # mutates the dict it's given, so reusing the original would
+                # leave it empty on the next anchor.
+                unet.set_attn_processor(dict(vanilla_attn_procs))
                 latents = _generate_vanilla(
                     unet, scheduler, text_cond, text_uncond,
                     steps=args.steps, guidance=args.guidance, seed=args.seed,
                     device=device, dtype=dtype,
                 )
-                unet.set_attn_processor(hd_attn_procs)
+                unet.set_attn_processor(dict(hd_attn_procs))
             else:
                 if variant == "none":
                     keep = []
                 elif variant == "all":
                     keep = PROPERTY_NAMES
+                elif variant == "all_0":
+                    keep = []
                 else:
                     keep = [variant]
-                pf = _mask_prop_feats(prop_feats_full, keep)
+                if variant == "all_0":
+                    # Zero feats fed to every head, but every head at full
+                    # scale — surfaces the residual prior the resampler bank
+                    # emits on zero input.
+                    pf = _mask_prop_feats(prop_feats_full, [])
+                    scale_map = {p: args.scale for p in PROPERTY_NAMES}
+                else:
+                    pf = _mask_prop_feats(prop_feats_full, keep)
+                    scale_map = {
+                        p: args.scale if p in keep else 0.0 for p in PROPERTY_NAMES
+                    }
+                set_hd_scale(unet, scale_map)
                 latents = generate(
                     adapter, unet, scheduler, tokenizer, text_encoder,
                     pf, text_cond, text_uncond,
                     steps=args.steps, guidance=args.guidance, seed=args.seed,
                     device=device, dtype=dtype,
                 )
+                set_hd_scale(unet, args.scale)
+            vae.to(device)
             img = decode(vae, latents)
+            vae.to("cpu")
+            del latents
+            torch.cuda.empty_cache()
             panels.append((variant, img))
             if variant == "all":
                 index_rows.append((anchor, img))
 
         # stitch this anchor's grid
-        labelled = [_label_image(img, f"{anchor['id']}/{v}", caption) for v, img in panels]
+        def _title(v):
+            return f"cond ({anchor['key']})" if v == "cond" else f"{anchor['id']}/{v}"
+        labelled = [_label_image(img, _title(v), caption) for v, img in panels]
         W, H = labelled[0].size
         strip = Image.new("RGB", (W * len(labelled), H), (20, 20, 20))
         for i, p in enumerate(labelled):

@@ -31,7 +31,7 @@ Feature shards contain `latents` + `keys` but **not captions**. Build a
 
 ```bash
 python scripts/build_caption_index.py \
-    --data-dir /ssd_scratch/akr/laion-aesthetics \
+    --data-dir /ssd_scratch/akr/data/laion-aesthetics \
     --out      /ssd_scratch/akr/features/captions.json
 ```
 

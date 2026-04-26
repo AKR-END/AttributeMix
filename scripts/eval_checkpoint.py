@@ -24,8 +24,11 @@ Usage:
 """
 
 import argparse
+import io
 import os
 import sys
+import tarfile
+import urllib.request
 from pathlib import Path
 
 import torch
@@ -42,10 +45,12 @@ from src.m2.resampler import PropertyResamplerBank
 
 PROPERTY_NAMES = ["shape", "color", "texture", "scene"]
 # vanilla  — UNet with original attn processors (no adapter at all)
-# none     — trained adapter installed; property inputs zeroed
-# <prop>   — trained adapter; only that property's feats active
+# none     — trained adapter; every head scale=0 (true vanilla-equivalent)
+# all_0    — trained adapter; full scales, but all property feats zeroed
+#            (probes the residual prior: resampler ghost tokens at scale=1)
+# <prop>   — trained adapter; only that property's head active (others scale=0)
 # all      — trained adapter; every property active
-VARIANTS = ["vanilla", "none"] + PROPERTY_NAMES + ["all"]
+VARIANTS = ["vanilla", "none", "all_0"] + PROPERTY_NAMES + ["all"]
 
 
 def parse_args():
@@ -67,7 +72,100 @@ def parse_args():
     p.add_argument("--guidance", type=float, default=7.5)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", type=str, default="cuda")
+    p.add_argument("--data_dir", type=str, default="/ssd_scratch/akr/data/laion-aesthetics",
+                   help="Directory of LAION tar shards; used to fetch the source image for the 'cond' panel.")
+    p.add_argument("--source_image", type=str, default=None,
+                   help="Optional explicit path to the conditioning image. Overrides tar lookup.")
     return p.parse_args()
+
+
+_PARQUET_KEY_URL_CACHE: dict = {}
+
+
+def _key_to_url_from_parquet(parquet_path, key):
+    """Cached lookup of `key → url` from a per-shard parquet file."""
+    parquet_path = str(parquet_path)
+    if parquet_path not in _PARQUET_KEY_URL_CACHE:
+        try:
+            import pyarrow.parquet as pq
+            t = pq.read_table(parquet_path, columns=["key", "url"])
+            _PARQUET_KEY_URL_CACHE[parquet_path] = dict(
+                zip(t.column("key").to_pylist(), t.column("url").to_pylist())
+            )
+        except Exception as e:
+            print(f"  [source] failed to read parquet {parquet_path}: {e}", flush=True)
+            _PARQUET_KEY_URL_CACHE[parquet_path] = {}
+    return _PARQUET_KEY_URL_CACHE[parquet_path].get(key)
+
+
+def _fetch_image_from_url(url, timeout=10):
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read()
+        return Image.open(io.BytesIO(data)).convert("RGB")
+    except Exception as e:
+        print(f"  [source] URL fetch failed ({url[:80]}): {e}", flush=True)
+        return None
+
+
+def fetch_image_from_tar(shard_basename, key, data_dir):
+    """Fetch image `key` from the tar that holds it.
+
+    img2dataset numbers keys globally as ``f"{tar_num:05d}{within:04d}"``,
+    so ``int(key) // 10000`` gives the LAION tar number — *not* the
+    feature-shard ordinal. We open ``<data_dir>/<tar_num>.tar`` and
+    extract ``<key>.jpg`` (falling back to jpeg/png/webp). If the tar
+    is missing or the key isn't in it, falls back to looking up the
+    URL in the sibling ``<tar_num>.parquet`` and downloading directly.
+    Returns a PIL.Image or None if every path fails.
+
+    `shard_basename` is kept for logging context only.
+    """
+    try:
+        shard_num = f"{int(key) // 10000:05d}"
+    except (TypeError, ValueError):
+        print(f"  [source] non-numeric key {key!r}", flush=True)
+        return None
+    tar_path = Path(data_dir) / f"{shard_num}.tar"
+    if tar_path.exists():
+        try:
+            with tarfile.open(tar_path, "r") as tf:
+                for ext in ("jpg", "jpeg", "png", "webp"):
+                    name = f"{key}.{ext}"
+                    try:
+                        f = tf.extractfile(name)
+                    except KeyError:
+                        f = None
+                    if f is not None:
+                        return Image.open(io.BytesIO(f.read())).convert("RGB")
+        except Exception as e:
+            print(f"  [source] error reading {tar_path}: {e}", flush=True)
+        print(f"  [source] key {key} not in {tar_path}; trying URL fallback", flush=True)
+
+    parquet_path = Path(data_dir) / f"{shard_num}.parquet"
+    if not parquet_path.exists():
+        print(f"  [source] no tar and no parquet for shard {shard_num}", flush=True)
+        return None
+    url = _key_to_url_from_parquet(parquet_path, key)
+    if not url:
+        print(f"  [source] key {key} has no URL in {parquet_path}", flush=True)
+        return None
+    return _fetch_image_from_url(url)
+
+
+def _load_source_image(args, key):
+    """Fetch the conditioning image for `key` from a tar shard or explicit path.
+
+    Returns a PIL.Image or None if not found.
+    """
+    if args.source_image:
+        try:
+            return Image.open(args.source_image).convert("RGB")
+        except Exception as e:
+            print(f"  [source] failed to open {args.source_image}: {e}", flush=True)
+            return None
+    return fetch_image_from_tar(args.shard, key, args.data_dir)
 
 
 def _caption_uncond(tokenizer, text_encoder, device):
@@ -94,6 +192,21 @@ def _mask_prop_feats(prop_feats_full, keep):
 
 
 @torch.no_grad()
+def set_hd_scale(unet, scale):
+    """Set the per-property IP scale on every HD attn processor in the UNet.
+
+    `scale` can be a float (applied uniformly across every property) or a
+    dict mapping property name -> scale (per-property override). Passing
+    0.0 for a property disables that head's K/V contribution entirely.
+    """
+    for proc in unet.attn_processors.values():
+        if hasattr(proc, "set_scale"):
+            if isinstance(scale, dict):
+                proc.set_scale(scale)
+            else:
+                proc.set_scale(float(scale))
+
+
 def generate(
     adapter, unet, scheduler, tokenizer, text_encoder,
     prop_feats, text_cond, text_uncond, *,
@@ -227,37 +340,74 @@ def main():
 
     text_cond = _caption_cond(tokenizer, text_encoder, caption, device)
     text_uncond = _caption_uncond(tokenizer, text_encoder, device)
+    # Free GPU memory: text encoder is one-shot; VAE only needed for decode.
+    text_encoder.to("cpu")
+    vae.to("cpu")
+    torch.cuda.empty_cache()
 
-    # Render panels
+    # Render panels — start with the conditioning source image (if available)
     panels = []
+    src_img = _load_source_image(args, key)
+    if src_img is not None:
+        src_resized = src_img.resize((512, 512), Image.LANCZOS)
+        src_resized.save(out_dir / "individual" / "cond.png")
+        panels.append(_label_image(src_resized, f"cond ({key})", caption))
+        print(f"  panel 'cond' done", flush=True)
+    else:
+        print(f"  panel 'cond' skipped (no source image found)", flush=True)
+
     for variant in VARIANTS:
         if variant == "vanilla":
             # Stock SD v1.5: swap original attn processors, condition on text
             # only (no property tokens concatenated), restore HD procs after.
-            unet.set_attn_processor(vanilla_attn_procs)
+            # diffusers' set_attn_processor mutates the dict it's given, so
+            # always pass a fresh copy.
+            unet.set_attn_processor(dict(vanilla_attn_procs))
             latents = _generate_vanilla(
                 unet, scheduler, text_cond, text_uncond,
                 steps=args.steps, guidance=args.guidance, seed=args.seed,
                 device=device, dtype=dtype,
             )
-            unet.set_attn_processor(hd_attn_procs)
+            unet.set_attn_processor(dict(hd_attn_procs))
         else:
             if variant == "none":
                 keep = []
             elif variant == "all":
                 keep = PROPERTY_NAMES
+            elif variant == "all_0":
+                # Zero feats fed to every head, but every head at full scale
+                # — surfaces the residual prior the resampler bank emits on
+                # zero input.
+                keep = []
             else:
                 keep = [variant]
-            pf = _mask_prop_feats(prop_feats_full, keep)
+            if variant == "all_0":
+                pf = _mask_prop_feats(prop_feats_full, [])
+                scale_map = {p: args.scale for p in PROPERTY_NAMES}
+            else:
+                pf = _mask_prop_feats(prop_feats_full, keep)
+                # Drive disentanglement directly via per-head scales: only
+                # the kept properties contribute to cross-attn; the rest
+                # get scale 0 so their resampler ghost tokens are nulled.
+                scale_map = {
+                    p: args.scale if p in keep else 0.0 for p in PROPERTY_NAMES
+                }
+            set_hd_scale(unet, scale_map)
             latents = generate(
                 adapter, unet, scheduler, tokenizer, text_encoder,
                 pf, text_cond, text_uncond,
                 steps=args.steps, guidance=args.guidance, seed=args.seed,
                 device=device, dtype=dtype,
             )
+            set_hd_scale(unet, args.scale)
+        # VAE shuttled to GPU only during decode to save memory on small GPUs.
+        vae.to(device)
         img = decode(vae, latents)
+        vae.to("cpu")
         img.save(out_dir / "individual" / f"{variant}.png")
         panels.append(_label_image(img, variant, caption))
+        del latents
+        torch.cuda.empty_cache()
         print(f"  panel '{variant}' done", flush=True)
 
     # Stitch: horizontal strip
