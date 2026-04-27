@@ -1,0 +1,52 @@
+# Paper-faithful (Gandelsman et al. 2024) feature-extraction config.
+# Use with: python feature_extract/extract_features.py --config feature_extract/default.yaml
+
+model:
+  name: "ViT-L-14"
+  pretrained: "openai"
+  # ViT-L/14: 24 layers, 16 heads, d=1024, d'=768.
+  # Sequence length = 256 patches + 1 CLS = 257 tokens.
+
+extraction:
+  num_last_layers: 4
+  output_dtype: "float16"
+
+grouping:
+  text_bank_path: "data/text_descriptions/image_descriptions_general.txt"
+  property_names: ["shape", "color", "texture", "scene"]
+  num_probe_images: 2000
+  max_basis_per_head: 20
+  # bucket_method:
+  #   "anchors_only" — only the ~5 Table-2 heads contribute (strict paper)
+  #   "keyword"      — anchors + lexical keyword matching (legacy, brittle)
+  #   "semantic"     — anchors + CLIP-text-embedding similarity to per-bucket
+  #                    anchor phrases (recommended)
+  bucket_method: "semantic"
+  semantic_top_k: 5
+  semantic_min_similarity: 0.20
+  # Require best property's similarity to beat the runner-up's by this margin.
+  # Higher = stricter (more heads land in 'ignore', better disentanglement).
+  semantic_margin: 0.15
+  # Per-property head-count cap (counts include Table 2 anchors). Excess
+  # non-anchor heads with lowest similarity to the property centroid are
+  # demoted to 'ignore'. Properties not listed are uncapped.
+  max_heads_per_property:
+    scene: 4
+  # Legacy keyword controls (only used when bucket_method == "keyword").
+  include_keyword_matched: true
+  keyword_top_k: 5
+  keyword_min_matches: 3
+
+data:
+  dataset: "laion-aesthetics-v2"
+  min_aesthetic_score: 5.0
+  image_size: 224
+  vae_image_size: 512
+  raw_data_dir: "/ssd_scratch/akr/data/laion-aesthetics"
+  features_dir: "/ssd_scratch/akr/data/features_paper"
+  num_workers: 4
+  batch_size: 8
+  max_samples: 100000
+
+distributed:
+  num_gpus: 4
