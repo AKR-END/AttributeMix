@@ -1,0 +1,88 @@
+# M2 v3 — IP-Adapter Plus (faithful to Ye et al. 2023 §3.2 + ip-adapter-plus_sd15).
+#
+# Paper recipe per cross-attn layer:
+#   - Resampler(dim=1280, depth=4, dim_head=64, heads=20, num_queries=16,
+#               embedding_dim=image_emb_dim, output_dim=cross_attn_dim, ff_mult=4)
+#   - to_k_ip / to_v_ip Linears initialized from scratch (no warm-start)
+#   - 5% drop image, 5% drop text, independent — total ~10% drop (with 0.25% both)
+#
+# Generalized to head-decomposed K=4 streams: one Resampler per property,
+# 16 tokens per property → 64 tokens added per cross-attn layer total.
+
+pretrained:
+  base_model: "runwayml/stable-diffusion-v1-5"
+  revision: null
+
+model:
+  type: "ip_adapter_plus"
+  property_names: [shape, color, texture, scene]
+  # Resampler dims kept LIGHTER than the IP-Adapter Plus paper defaults
+  # (which would be num_queries=16, dim=1280, heads=20, dim_head=64) because
+  # the paper config doesn't fit on 11 GB 2080 Ti — peak ~10.4 GB causes OOM
+  # at the optimizer step. v1/v2 used these settings successfully (~6.7 GB
+  # peak), and we got useful results with them. Reverting:
+  num_queries: 8              # was paper's 16
+  resampler_dim: 768          # was paper's 1280
+  resampler_depth: 4
+  resampler_heads: 8          # was paper's 20
+  resampler_dim_head: 96      # was paper's 64 (8 * 96 = 768)
+  resampler_ff_mult: 4
+  embedding_dim: 768          # M1's per-property feature dim
+  output_dim: 768             # SD v1.5 cross-attention dim
+  scale: 1.0
+  warm_start: false           # paper inits to_k_ip/to_v_ip from scratch
+
+data:
+  features_dir: "/ssd_scratch/akr/features_paper"
+  shard_pattern: "shard_*.pt"
+  caption_index: "/ssd_scratch/akr/features_paper/captions.json"
+  max_shards: null
+  cache_size: 1
+  use_class_token: true       # paper Plus reads patches; CLS at idx 0 is fine
+  use_patch_tokens: true
+  exclude_shards:
+    - "shard_00_00148.pt"
+    - "shard_00_00149.pt"
+    - "shard_00_00150.pt"
+    - "shard_00_00151.pt"
+    - "shard_00_00152.pt"
+
+training:
+  batch_size_per_gpu: 4
+  grad_accum_steps: 4         # effective batch = 4 gpus * 4 * 4 = 64 (paper: 64)
+  num_workers: 2
+  learning_rate: 1.0e-4       # paper
+  weight_decay: 1.0e-2        # paper
+  adam_betas: [0.9, 0.999]
+  adam_eps: 1.0e-8
+  max_grad_norm: 1.0
+  mixed_precision: "fp16"
+  gradient_checkpointing: true
+  max_train_steps: 50000
+  lr_scheduler: "constant"    # paper: constant
+  lr_warmup_steps: 0          # paper: no warmup
+  seed: 42
+  # Architecture is paper-faithful; the *training-time dropout* uses our
+  # disentanglement schedule from v2 (uniform-over-subsets) because that's
+  # what's been working. The drop is applied as scale=0 at the encoder
+  # OUTPUT (not input), so dropped properties contribute exactly zero to
+  # cross-attn — see utils/data.cfg_dropout_ + encoder.forward(drop_mask=...)
+  cfg_drop_image: 0.0         # ignored when cfg_drop_subset is set
+  cfg_drop_text: 0.10
+  cfg_drop_subset:
+    all_on:  0.0625           # uniform over the 16 binary subset states
+    single:  0.25
+    double:  0.375
+    triple:  0.25
+    all_off: 0.0625
+
+logging:
+  log_every: 50
+  save_every: 2500
+  report_to: "wandb"
+  wandb_project: "hd-clip-gen"
+  run_name: "v3-ip_plus-faithful"
+
+paths:
+  output_dir: "/ssd_scratch/eshaansharma/checkpoints/v3_ip_plus"
+  resume_from: null

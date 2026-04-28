@@ -1,0 +1,75 @@
+# M2 v3 — Paper baseline (faithful to vanilla IP-Adapter, ip-adapter_sd15).
+#
+# Paper recipe (Ye et al. 2023 §3.1):
+#   - ImageProjModel = Linear(image_emb_dim → 4 * cross_attn_dim) + LayerNorm
+#   - 4 image tokens injected per cross-attn layer
+#   - to_k_ip / to_v_ip Linears initialized from scratch (no warm-start)
+#   - 5% drop image, 5% drop text, independent
+#
+# Generalized to head-decomposed K=4 streams: per-property Linear over each
+# property's CLS at index 0 → 4 tokens per property → 16 tokens added per
+# cross-attn layer total.
+
+pretrained:
+  base_model: "runwayml/stable-diffusion-v1-5"
+  revision: null
+
+model:
+  type: "paper_baseline"
+  property_names: [shape, color, texture, scene]
+  num_queries: 4              # paper: 4 image tokens
+  mlp_hidden_mult: 0          # 0 -> single Linear (paper recipe); >0 -> MLP
+  scale: 1.0
+  warm_start: false           # paper inits to_k_ip/to_v_ip from scratch
+
+data:
+  features_dir: "/ssd_scratch/akr/features_paper"
+  shard_pattern: "shard_*.pt"
+  caption_index: "/ssd_scratch/akr/features_paper/captions.json"
+  max_shards: null
+  cache_size: 1
+  use_class_token: true       # paper baseline uses pooled CLS only
+  use_patch_tokens: false
+  exclude_shards:
+    - "shard_00_00148.pt"
+    - "shard_00_00149.pt"
+    - "shard_00_00150.pt"
+    - "shard_00_00151.pt"
+    - "shard_00_00152.pt"
+
+training:
+  batch_size_per_gpu: 4
+  grad_accum_steps: 4         # effective batch = 64 (paper)
+  num_workers: 2
+  learning_rate: 1.0e-4       # paper
+  weight_decay: 1.0e-2        # paper
+  adam_betas: [0.9, 0.999]
+  adam_eps: 1.0e-8
+  max_grad_norm: 1.0
+  mixed_precision: "fp16"
+  gradient_checkpointing: true
+  max_train_steps: 50000
+  lr_scheduler: "constant"
+  lr_warmup_steps: 0
+  seed: 42
+  # Architecture is paper-faithful; dropout schedule is the v2 disentanglement
+  # one (uniform-over-subsets), applied as scale=0 at the encoder output.
+  cfg_drop_image: 0.0         # ignored when cfg_drop_subset is set
+  cfg_drop_text: 0.10
+  cfg_drop_subset:
+    all_on:  0.0625
+    single:  0.25
+    double:  0.375
+    triple:  0.25
+    all_off: 0.0625
+
+logging:
+  log_every: 50
+  save_every: 2500
+  report_to: "wandb"
+  wandb_project: "hd-clip-gen"
+  run_name: "v3-paper_baseline-faithful"
+
+paths:
+  output_dir: "/ssd_scratch/eshaansharma/checkpoints/v3_paper_baseline"
+  resume_from: null

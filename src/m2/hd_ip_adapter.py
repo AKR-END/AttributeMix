@@ -108,8 +108,12 @@ class HDIPAdapter(nn.Module):
         self.resampler_bank = resampler_bank
         self.adapter_modules = adapter_modules
 
-    def encode_prop(self, prop_feats: Dict[str, torch.Tensor]) -> torch.Tensor:
-        return self.resampler_bank(prop_feats)
+    def encode_prop(
+        self,
+        prop_feats: Dict[str, torch.Tensor],
+        drop_mask: Optional[Dict[str, torch.Tensor]] = None,
+    ) -> torch.Tensor:
+        return self.resampler_bank(prop_feats, drop_mask=drop_mask)
 
     def forward(
         self,
@@ -118,9 +122,10 @@ class HDIPAdapter(nn.Module):
         text_embeds: torch.Tensor,
         prop_feats: Dict[str, torch.Tensor],
         prop_tokens: Optional[torch.Tensor] = None,
+        drop_mask: Optional[Dict[str, torch.Tensor]] = None,
     ) -> torch.Tensor:
         if prop_tokens is None:
-            prop_tokens = self.encode_prop(prop_feats)
+            prop_tokens = self.encode_prop(prop_feats, drop_mask=drop_mask)
         encoder_hidden_states = torch.cat([text_embeds, prop_tokens], dim=1)
         return self.unet(noisy_latents, timesteps, encoder_hidden_states).sample
 

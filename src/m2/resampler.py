@@ -9,7 +9,7 @@ resamplers in `PropertyResamplerBank` for the HD-CLIP-Gen design.
 """
 
 import math
-from typing import Dict, Iterable, List
+from typing import Dict, Iterable, List, Optional
 
 import torch
 import torch.nn as nn
@@ -163,6 +163,26 @@ class PropertyResamplerBank(nn.Module):
     def total_tokens(self) -> int:
         return self.num_queries * len(self.property_names)
 
-    def forward(self, prop_feats: Dict[str, torch.Tensor]) -> torch.Tensor:
-        tokens = [self.resamplers[p](prop_feats[p]) for p in self.property_names]
+    def forward(
+        self,
+        prop_feats: Dict[str, torch.Tensor],
+        drop_mask: Optional[Dict[str, torch.Tensor]] = None,
+    ) -> torch.Tensor:
+        """
+        drop_mask[p]: BoolTensor of shape (B,). True == drop this sample's
+        contribution from property p. The mask is applied to the resampler
+        OUTPUT (not the input), so dropped samples produce literally zero
+        K/V in the downstream cross-attention — and gradients to that
+        property's resampler / K/V projections from those samples are zero.
+        Masking the input would instead route through the resampler's
+        biases / LayerNorms and produce a non-zero "null token" that
+        competes with the conditional path during training.
+        """
+        tokens: List[torch.Tensor] = []
+        for p in self.property_names:
+            t = self.resamplers[p](prop_feats[p])  # (B, Q, dim)
+            if drop_mask is not None:
+                keep = (~drop_mask[p]).to(t.dtype).view(-1, 1, 1)
+                t = t * keep
+            tokens.append(t)
         return torch.cat(tokens, dim=1)

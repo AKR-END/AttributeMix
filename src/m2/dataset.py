@@ -216,8 +216,9 @@ def collate_fn(batch: List[Dict]) -> Dict:
 
 
 def cfg_dropout_(
-    prop_feats: Dict[str, torch.Tensor],
     captions: List[str],
+    property_names: Sequence[str],
+    batch_size: int,
     p_drop_image: float,
     p_drop_text: float,
     rng,
@@ -225,68 +226,83 @@ def cfg_dropout_(
     subset_schedule: Optional[Dict[str, float]] = None,
 ) -> Tuple[Dict[str, torch.Tensor], List[str]]:
     """
-    Per-sample classifier-free-guidance dropout. Two modes, picked by
-    `subset_schedule`:
+    Per-sample classifier-free-guidance dropout.
 
-    A) Structured subset (recommended for disentanglement). When set, each
-       sample's mode is drawn from a categorical with keys:
+    Returns (drop_mask, captions). drop_mask[p] is a BoolTensor of shape
+    (batch_size,) where True == "drop this sample's contribution from
+    property p". The mask is consumed downstream by HDIPAdapter, which
+    zeros the RESAMPLER OUTPUT (not the input) for dropped (sample, prop)
+    pairs — so dropped samples produce literally zero K/V in cross-attn,
+    and gradients through the property's resampler / K/V projections
+    from those samples are exactly zero.
+
+    Mutates `captions` in place (text dropout). prop_feats is NOT touched
+    here — pass the same `drop_mask` to `adapter(..., drop_mask=...)` to
+    apply the dropout downstream.
+
+    Two modes, picked by `subset_schedule`:
+
+    A) Structured subset (recommended for disentanglement). When set,
+       each sample's mode is drawn from a categorical with keys:
            all_on  : keep every property
            single  : keep exactly one property (uniformly random which one)
            double  : keep exactly two
            triple  : keep exactly three
-           all_off : zero every property
-       Weights need not sum to 1 — they're normalized. `p_drop_per_prop`
-       and `p_drop_image` are ignored in this mode (the schedule already
-       covers all-off via 'all_off').
+           all_off : drop every property
+       Weights need not sum to 1 — `random.Random.choices` normalizes.
+       `p_drop_per_prop` and `p_drop_image` are ignored in this mode
+       (the schedule already covers all-off via 'all_off').
 
-    B) Independent Bernoulli (legacy / v1). When `subset_schedule` is None:
-       1) prob `p_drop_per_prop` to zero EACH property independently.
-       2) prob `p_drop_image` to zero ALL properties (overrides any partial).
+    B) Independent Bernoulli (legacy). When `subset_schedule` is None:
+         - prob `p_drop_per_prop`: drop EACH property independently.
+         - prob `p_drop_image`:    drop ALL properties (overrides partial).
 
-    In both modes, `p_drop_text` independently replaces the caption with "".
-    Mutates prop_feats in place.
+    In both modes, `p_drop_text` independently replaces the caption
+    with "" (text-side CFG drop, unchanged from v1).
     """
-    B = next(iter(prop_feats.values())).shape[0]
-    props = list(prop_feats.keys())
+    props = list(property_names)
     K = len(props)
+    drop_mask: Dict[str, torch.Tensor] = {
+        p: torch.zeros(batch_size, dtype=torch.bool) for p in props
+    }
 
     if subset_schedule:
         modes = list(subset_schedule.keys())
         weights = [float(subset_schedule[m]) for m in modes]
-        for b in range(B):
+        for b in range(batch_size):
             mode = rng.choices(modes, weights=weights, k=1)[0]
             if mode == "all_on":
                 pass
             elif mode == "all_off":
                 for p in props:
-                    prop_feats[p][b].zero_()
+                    drop_mask[p][b] = True
             elif mode == "single":
                 keep = rng.randrange(K)
                 for i, p in enumerate(props):
                     if i != keep:
-                        prop_feats[p][b].zero_()
+                        drop_mask[p][b] = True
             elif mode == "double":
                 keep_set = set(rng.sample(range(K), 2))
                 for i, p in enumerate(props):
                     if i not in keep_set:
-                        prop_feats[p][b].zero_()
+                        drop_mask[p][b] = True
             elif mode == "triple":
                 drop = rng.randrange(K)
-                prop_feats[props[drop]][b].zero_()
+                drop_mask[props[drop]][b] = True
             else:
                 raise ValueError(f"Unknown subset_schedule mode: {mode!r}")
             if rng.random() < p_drop_text:
                 captions[b] = ""
-        return prop_feats, captions
+        return drop_mask, captions
 
-    for b in range(B):
+    for b in range(batch_size):
         if p_drop_per_prop > 0.0:
             for p in props:
                 if rng.random() < p_drop_per_prop:
-                    prop_feats[p][b].zero_()
+                    drop_mask[p][b] = True
         if rng.random() < p_drop_image:
             for p in props:
-                prop_feats[p][b].zero_()
+                drop_mask[p][b] = True
         if rng.random() < p_drop_text:
             captions[b] = ""
-    return prop_feats, captions
+    return drop_mask, captions

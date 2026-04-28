@@ -284,17 +284,25 @@ def main():
             latents = batch["vae_latent"].to(accelerator.device, dtype=weight_dtype)
             captions = list(batch["caption"])
 
-            # CFG dropout — clone to avoid mutating loader tensors
-            prop_feats = {k: v.clone() for k, v in prop_feats.items()}
-            prop_feats, captions = cfg_dropout_(
-                prop_feats,
-                captions,
+            # CFG dropout — produces per-sample, per-property bool masks.
+            # The mask is applied AFTER the resampler in HDIPAdapter, so
+            # dropped samples contribute literally zero K/V to cross-attn
+            # (no bias-driven null-token leak) and gradients to dropped
+            # property params from those samples are exactly zero.
+            B = next(iter(prop_feats.values())).shape[0]
+            drop_mask, captions = cfg_dropout_(
+                captions=captions,
+                property_names=property_names,
+                batch_size=B,
                 p_drop_image=cfg["training"]["cfg_drop_image"],
                 p_drop_text=cfg["training"]["cfg_drop_text"],
                 p_drop_per_prop=cfg["training"].get("cfg_drop_per_prop", 0.0),
                 subset_schedule=cfg["training"].get("cfg_drop_subset"),
                 rng=rng,
             )
+            drop_mask = {
+                p: m.to(accelerator.device) for p, m in drop_mask.items()
+            }
 
             # Text encode (frozen)
             tok = tokenizer(
@@ -324,7 +332,13 @@ def main():
             prop_feats_cast = {
                 k: v.to(dtype=weight_dtype) for k, v in prop_feats.items()
             }
-            noise_pred = adapter(noisy_latents, timesteps, text_embeds, prop_feats_cast)
+            noise_pred = adapter(
+                noisy_latents,
+                timesteps,
+                text_embeds,
+                prop_feats_cast,
+                drop_mask=drop_mask,
+            )
 
             if noise_scheduler.config.prediction_type == "epsilon":
                 target = noise
