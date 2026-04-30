@@ -153,6 +153,11 @@ class HDAttnProcessor(nn.Module):
         ).to(query.dtype)
 
         for p in self.property_names:
+            s = self.scales[p]
+            # Skip rather than multiply by zero: 0.0 * NaN = NaN would leak a
+            # bad prop stream into the residual even when fully gated off.
+            if s == 0.0:
+                continue
             ip_k = self.to_k_ip[p](prop_hidden[p])
             ip_v = self.to_v_ip[p](prop_hidden[p])
             ip_k = ip_k.view(batch_size, -1, attn.heads, head_dim).transpose(1, 2)
@@ -163,7 +168,7 @@ class HDAttnProcessor(nn.Module):
             ip_out = ip_out.transpose(1, 2).reshape(
                 batch_size, -1, attn.heads * head_dim
             ).to(query.dtype)
-            hidden_states = hidden_states + self.scales[p] * ip_out
+            hidden_states = hidden_states + s * ip_out
 
         hidden_states = attn.to_out[0](hidden_states)
         hidden_states = attn.to_out[1](hidden_states)

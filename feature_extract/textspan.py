@@ -33,11 +33,17 @@ from .extractor import CLSContributionExtractor, ExtractionConfig
 
 # Table 2 (page 5) head -> property assignments for ViT-L/14.
 # Each tuple is (layer_idx, head_idx).
+# Properties without paper anchors get an empty list and rely entirely on
+# semantic bucketing.
 PAPER_TABLE2_ANCHORS: Dict[str, List[Tuple[int, int]]] = {
-    "shape":   [(22, 1)],
-    "color":   [(22, 11)],
-    "texture": [(23, 12)],
-    "scene":   [(22, 2), (21, 11)],
+    "shape":       [(22, 1)],
+    "color":       [(22, 11)],
+    "scene":       [(22, 2), (21, 11)],
+    "style":       [],
+    "lighting":    [],
+    "composition": [],
+    "count":       [],
+    "size":        [],
 }
 
 
@@ -94,38 +100,6 @@ PROPERTY_ANCHOR_PHRASES: Dict[str, List[str]] = {
         "Image with a warm color palette",
         "Image with a cool color palette",
     ],
-    "texture": [
-        # patterns / textures
-        "A glass texture",
-        "A marbled texture",
-        "A quilted texture",
-        "A smooth texture",
-        "A spiky texture",
-        "A cracked surface texture",
-        "A houndstooth texture",
-        "A fractured glass texture",
-        "A checkerboard pattern",
-        "A honeycomb pattern",
-        "A pixelated pattern",
-        "Antique textures",
-        "Artwork featuring herringbone pattern",
-        # dotted
-        "A polka dot",
-        "Image with polka dot patterns",
-        # materials / surfaces
-        "An image of a textured fabric",
-        "An image of a textured leather",
-        "An image of a textured metal surface",
-        "An image of a textured rock",
-        "An image of a textured bark",
-        "An image of a textured wood",
-        "An image of a textured stone surface",
-        "An image of a textured silk",
-        "An image of a textured plastic",
-        "An image of a textured concrete surface",
-        "Reflective surface",
-        "Rustic wooden textures",
-    ],
     "scene": [
         # outdoor
         "An image of a cityscape",
@@ -157,6 +131,173 @@ PROPERTY_ANCHOR_PHRASES: Dict[str, List[str]] = {
         "Photograph taken in a cafe",
         "Photo taken in a museum",
         "Warm and cozy indoor scene",
+    ],
+    "style": [
+        # painting media
+        "An oil painting",
+        "A watercolor painting",
+        "An acrylic painting",
+        "A gouache painting",
+        # drawing media
+        "A pencil sketch",
+        "A charcoal drawing",
+        "An ink drawing",
+        "A pastel drawing",
+        # digital / rendered
+        "A digital illustration",
+        "A 3D render",
+        "A vector illustration",
+        "A pixel art image",
+        "A low-poly render",
+        # photographic
+        "A photograph",
+        "A black and white photograph",
+        "A film still",
+        "A polaroid photograph",
+        # genre / movements
+        "An impressionist painting",
+        "A surrealist artwork",
+        "A pop art illustration",
+        "A minimalist illustration",
+        "A renaissance painting",
+        # other media
+        "A comic book panel",
+        "An anime drawing",
+        "A stained glass artwork",
+        "A mosaic",
+        "A vintage poster",
+        "Graffiti street art",
+    ],
+    "lighting": [
+        # natural daytime
+        "Bright daylight",
+        "Soft natural light",
+        "Overcast diffuse lighting",
+        "Harsh midday sun",
+        # golden / sunset / dusk
+        "Golden hour glow",
+        "Sunset lighting",
+        "Twilight lighting",
+        "Dawn lighting",
+        # night / moon
+        "Moonlit night",
+        "Starlit night sky",
+        "Dim ambient lighting",
+        # artificial
+        "Neon-lit scene",
+        "Candlelit interior",
+        "Warm tungsten lighting",
+        "Cool fluorescent lighting",
+        "Stage spotlights",
+        # dramatic
+        "Dramatic chiaroscuro lighting",
+        "High-contrast lighting",
+        "Low-key lighting",
+        "High-key bright lighting",
+        "Backlit silhouette",
+        "Rim lighting",
+        # specialty
+        "Underwater bluish lighting",
+        "Fire-lit warm tones",
+        "Studio softbox lighting",
+    ],
+    "composition": [
+        # shot distance
+        "An extreme close-up shot",
+        "A close-up portrait",
+        "A medium shot",
+        "A wide-angle landscape shot",
+        "A long-distance telephoto shot",
+        # camera angle
+        "An aerial drone view",
+        "A top-down flat-lay",
+        "A low-angle ground shot",
+        "A high-angle bird's-eye view",
+        "A first-person POV",
+        "An over-the-shoulder shot",
+        "A tilted Dutch-angle shot",
+        # framing rules
+        "A centered subject composition",
+        "A rule-of-thirds composition",
+        "A symmetrical composition",
+        "An asymmetrical composition",
+        "A leading-lines composition",
+        "A frame-within-frame composition",
+        # lens / orientation
+        "A panoramic vista",
+        "A vertical portrait orientation",
+        "A horizontal landscape orientation",
+        "A fisheye lens distortion",
+        # density
+        "A minimal negative-space layout",
+        "A bustling crowded composition",
+        "A subject filling the frame",
+        "A subject dwarfed by surroundings",
+    ],
+    "count": [
+        # singular / pair / few
+        "A single object",
+        "A lone figure",
+        "An empty scene",
+        "A pair of objects",
+        "Two figures together",
+        "Three objects",
+        "A trio of figures",
+        "A few scattered items",
+        "Several objects in view",
+        # small group
+        "A small group of people",
+        "A handful of items",
+        "A pile of objects",
+        "A row of identical items",
+        "A stack of books",
+        # larger group / many
+        "A dozen objects",
+        "Many objects scattered around",
+        "Dozens of items",
+        # crowd / collective nouns
+        "A crowd of people",
+        "A flock of birds",
+        "A herd of animals",
+        "A swarm of insects",
+        "A forest of trees",
+        "A field of flowers",
+        "A cluster of stars",
+        "A bustling crowd of pedestrians",
+    ],
+    "size": [
+        # tiny
+        "A microscopic detail",
+        "A tiny insect",
+        "A miniature model",
+        "A doll-sized object",
+        "A petite figure",
+        # small / handheld
+        "A small handheld item",
+        "A compact object",
+        "A pocket-sized item",
+        # medium / human-scale
+        "A life-sized figure",
+        "A medium-sized object",
+        # large
+        "A large object",
+        "An oversized prop",
+        "A towering figure",
+        # huge / structural
+        "A huge structure",
+        "A massive monument",
+        "A towering skyscraper",
+        "A colossal building",
+        "A gigantic creature",
+        # enormous / vast
+        "An enormous landscape",
+        "An immense ocean",
+        "A vast open expanse",
+        "A sprawling cityscape",
+        # relative framing
+        "A small subject in a large environment",
+        "A subject filling the entire frame",
+        "A dwarfed figure beside a giant structure",
     ],
 }
 

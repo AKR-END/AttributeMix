@@ -23,9 +23,9 @@ model:
   warm_start: false           # paper inits to_k_ip/to_v_ip from scratch
 
 data:
-  features_dir: "/ssd_scratch/akr/features_paper"
+  features_dir: "/ssd_scratch/akr/data/features_paper"
   shard_pattern: "shard_*.pt"
-  caption_index: "/ssd_scratch/akr/features_paper/captions.json"
+  caption_index: "/ssd_scratch/akr/data/features_paper/captions.json"
   max_shards: null
   cache_size: 1
   use_class_token: true       # paper baseline uses pooled CLS only

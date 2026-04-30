@@ -16,6 +16,8 @@ Usage:
         --valset     /ssd_scratch/eshaansharma/valset/valset.json \
         --out_dir    /ssd_scratch/eshaansharma/eval_v2/checkpoint-2500 \
         --symlink    /ssd_scratch/eshaansharma/eval_v2/latest
+
+    python eval_valset.py --checkpoint /ssd_scratch/akr/ckpts/checkpoint-27500/adapter.pt --config ../training/configs/paper_baseline.yaml --valset /ssd_scratch/akr/valset.json --shards_dir /ssd_scratch/akr/features_paper --out_dir /ssd_scratch/akr/hdclip_eval/m2_v3_paper/checkpoint-27500 --max_per_type 2
 """
 
 import argparse
@@ -33,31 +35,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from diffusers import AutoencoderKL, DDIMScheduler, UNet2DConditionModel
 from transformers import CLIPTextModel, CLIPTokenizer
 
-from src.m2.hd_ip_adapter import HDIPAdapter, install_hd_adapter
-from src.m2.resampler import PropertyResamplerBank
-
 from scripts.eval_checkpoint import (
     PROPERTY_NAMES, VARIANTS,
     _caption_cond, _caption_uncond, _mask_prop_feats,
     _generate_vanilla, generate, decode, _label_image,
     fetch_image_from_tar, set_hd_scale,
+    load_eval_cfg, build_adapter,
 )
 
 
 def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--checkpoint", required=True)
+    p.add_argument("--config", required=True,
+                   help="Path to the training yaml the checkpoint was trained "
+                        "with (e.g. training/configs/paper_baseline.yaml). "
+                        "Selects the model variant + encoder shape.")
     p.add_argument("--valset", required=True)
     p.add_argument("--out_dir", required=True)
     p.add_argument("--symlink", default=None,
                    help="dir/symlink updated to point at this run's out_dir")
-    p.add_argument("--base", default="runwayml/stable-diffusion-v1-5")
-    p.add_argument("--num_queries", type=int, default=8)
-    p.add_argument("--resampler_depth", type=int, default=4)
-    p.add_argument("--resampler_heads", type=int, default=8)
-    p.add_argument("--resampler_ff_mult", type=int, default=4)
-    p.add_argument("--scale", type=float, default=1.0)
-    p.add_argument("--steps", type=int, default=100)
+    p.add_argument("--base", default=None,
+                   help="Override pretrained.base_model from the yaml.")
+    p.add_argument("--scale", type=float, default=None,
+                   help="Override model.scale from the yaml at eval time.")
+    p.add_argument("--steps", type=int, default=30)
     p.add_argument("--guidance", type=float, default=7.5)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="cuda")
@@ -79,6 +81,9 @@ def parse_args():
 @torch.no_grad()
 def main():
     args = parse_args()
+    cfg = load_eval_cfg(args)
+    base = cfg["pretrained"]["base_model"]
+    eval_scale = float(cfg["model"].get("scale", 1.0))
     device = torch.device(args.device)
     dtype = torch.float16
     out_dir = Path(args.out_dir)
@@ -98,33 +103,16 @@ def main():
     print(f"Loaded valset with {len(anchors)} anchors from {args.valset}")
 
     # Frozen SD v1.5 stack
-    tokenizer = CLIPTokenizer.from_pretrained(args.base, subfolder="tokenizer")
-    text_encoder = CLIPTextModel.from_pretrained(args.base, subfolder="text_encoder").to(device, dtype=dtype)
-    vae = AutoencoderKL.from_pretrained(args.base, subfolder="vae").to(device, dtype=dtype)
-    unet = UNet2DConditionModel.from_pretrained(args.base, subfolder="unet").to(device, dtype=dtype)
-    scheduler = DDIMScheduler.from_pretrained(args.base, subfolder="scheduler")
+    tokenizer = CLIPTokenizer.from_pretrained(base, subfolder="tokenizer")
+    text_encoder = CLIPTextModel.from_pretrained(base, subfolder="text_encoder").to(device, dtype=dtype)
+    vae = AutoencoderKL.from_pretrained(base, subfolder="vae").to(device, dtype=dtype)
+    unet = UNet2DConditionModel.from_pretrained(base, subfolder="unet").to(device, dtype=dtype)
+    scheduler = DDIMScheduler.from_pretrained(base, subfolder="scheduler")
     for m in (text_encoder, vae, unet):
         m.eval(); m.requires_grad_(False)
 
     vanilla_attn_procs = dict(unet.attn_processors)
-
-    num_tokens_per_prop = [args.num_queries] * len(PROPERTY_NAMES)
-    resampler_bank = PropertyResamplerBank(
-        property_names=PROPERTY_NAMES,
-        dim=unet.config.cross_attention_dim,
-        depth=args.resampler_depth, heads=args.resampler_heads,
-        num_queries=args.num_queries, ff_mult=args.resampler_ff_mult,
-    )
-    adapter_modules = install_hd_adapter(
-        unet, property_names=PROPERTY_NAMES,
-        num_tokens_per_prop=num_tokens_per_prop,
-        scale=args.scale, warm_start=False,
-    )
-    hd_attn_procs = dict(unet.attn_processors)
-    adapter = HDIPAdapter(unet=unet, resampler_bank=resampler_bank, adapter_modules=adapter_modules)
-    adapter.load_state_dict_for_save(torch.load(args.checkpoint, map_location="cpu"), strict=True)
-    adapter.to(device, dtype=dtype)
-    adapter.eval()
+    adapter, hd_attn_procs = build_adapter(unet, cfg, args.checkpoint, device, dtype)
 
     # Cache loaded shards across anchors (anchors clustered per shard helps a bit)
     shard_cache: dict = {}
@@ -187,14 +175,14 @@ def main():
                     keep = [variant]
                 if variant == "all_0":
                     # Zero feats fed to every head, but every head at full
-                    # scale — surfaces the residual prior the resampler bank
-                    # emits on zero input.
+                    # scale — surfaces the residual prior the encoder emits
+                    # on zero input.
                     pf = _mask_prop_feats(prop_feats_full, [])
-                    scale_map = {p: args.scale for p in PROPERTY_NAMES}
+                    scale_map = {p: eval_scale for p in PROPERTY_NAMES}
                 else:
                     pf = _mask_prop_feats(prop_feats_full, keep)
                     scale_map = {
-                        p: args.scale if p in keep else 0.0 for p in PROPERTY_NAMES
+                        p: eval_scale if p in keep else 0.0 for p in PROPERTY_NAMES
                     }
                 set_hd_scale(unet, scale_map)
                 latents = generate(
@@ -203,7 +191,7 @@ def main():
                     steps=args.steps, guidance=args.guidance, seed=args.seed,
                     device=device, dtype=dtype,
                 )
-                set_hd_scale(unet, args.scale)
+                set_hd_scale(unet, eval_scale)
             vae.to(device)
             img = decode(vae, latents)
             vae.to("cpu")

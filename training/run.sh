@@ -1,17 +1,13 @@
 #!/bin/bash
-#SBATCH -A research
-#SBATCH -J m2_v3
+#SBATCH -A akr
 #SBATCH -p u22
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=32
 #SBATCH --gres=gpu:4
-#SBATCH --nodelist=gnode087
 #SBATCH --mem-per-cpu=3000M
-#SBATCH --time=4-00:00:00
+#SBATCH --time=00:00:00
 #SBATCH --mail-type=BEGIN,END,FAIL
-#SBATCH --output=/ssd_scratch/eshaansharma/logs/v3_%j.out
-#SBATCH --error=/ssd_scratch/eshaansharma/logs/v3_%j.err
 set -euo pipefail
 
 # Pass the yaml config as the first arg, e.g.
@@ -19,10 +15,13 @@ set -euo pipefail
 #   sbatch training/run.sh training/configs/paper_baseline.yaml
 CONFIG=${1:-training/configs/ip_plus.yaml}
 
-source /home2/eshaan.sharma/HD-CLIP-Gen/scripts/setup_env.sh
+scratch_dir=/ssd_scratch/akr
+home_dir=/home2/akr
 
-ENV_ACCELERATE=/ssd_scratch/eshaansharma/conda_envs/hdclip/bin/accelerate
-cd /home2/eshaan.sharma/HD-CLIP-Gen
+source $scratch_dir/envs/hdclip/bin/activate
+
+ENV_ACCELERATE=$scratch_dir/envs/hdclip/bin/accelerate
+cd $home_dir/HD-CLIP-Gen
 
 export TRANSFORMERS_VERBOSITY=error
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True

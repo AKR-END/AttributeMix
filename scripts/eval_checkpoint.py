@@ -32,6 +32,7 @@ import urllib.request
 from pathlib import Path
 
 import torch
+import yaml
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -39,8 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from diffusers import AutoencoderKL, DDIMScheduler, UNet2DConditionModel
 from transformers import CLIPTextModel, CLIPTokenizer
 
-from src.m2.hd_ip_adapter import HDIPAdapter, install_hd_adapter
-from src.m2.resampler import PropertyResamplerBank
+from training.models import build_model
 
 
 PROPERTY_NAMES = ["shape", "color", "texture", "scene"]
@@ -56,18 +56,20 @@ VARIANTS = ["vanilla", "none", "all_0"] + PROPERTY_NAMES + ["all"]
 def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--checkpoint", type=str, required=True)
+    p.add_argument("--config", type=str, required=True,
+                   help="Path to the training yaml the checkpoint was trained "
+                        "with (e.g. training/configs/paper_baseline.yaml). "
+                        "Selects the model variant + encoder shape.")
     p.add_argument("--shard", type=str, required=True)
     p.add_argument("--idx", type=int, default=0)
     p.add_argument("--caption", type=str, default="")
     p.add_argument("--out_dir", type=str, required=True)
     p.add_argument("--symlink", type=str, default=None,
                    help="symlink updated to point at the grid PNG of this run")
-    p.add_argument("--base", type=str, default="runwayml/stable-diffusion-v1-5")
-    p.add_argument("--num_queries", type=int, default=8)
-    p.add_argument("--resampler_depth", type=int, default=4)
-    p.add_argument("--resampler_heads", type=int, default=8)
-    p.add_argument("--resampler_ff_mult", type=int, default=4)
-    p.add_argument("--scale", type=float, default=1.0)
+    p.add_argument("--base", type=str, default=None,
+                   help="Override pretrained.base_model from the yaml.")
+    p.add_argument("--scale", type=float, default=None,
+                   help="Override model.scale from the yaml at eval time.")
     p.add_argument("--steps", type=int, default=30)
     p.add_argument("--guidance", type=float, default=7.5)
     p.add_argument("--seed", type=int, default=0)
@@ -77,6 +79,40 @@ def parse_args():
     p.add_argument("--source_image", type=str, default=None,
                    help="Optional explicit path to the conditioning image. Overrides tar lookup.")
     return p.parse_args()
+
+
+def load_eval_cfg(args):
+    """Load the training yaml and apply CLI overrides relevant to eval.
+
+    `warm_start` is forced off — the checkpoint will overwrite to_k_ip /
+    to_v_ip anyway, and copying UNet weights into them first wastes a
+    full UNet pass before we throw the result away.
+    """
+    with open(args.config) as f:
+        cfg = yaml.safe_load(f)
+    if args.base is not None:
+        cfg["pretrained"]["base_model"] = args.base
+    if args.scale is not None:
+        cfg["model"]["scale"] = float(args.scale)
+    cfg["model"]["warm_start"] = False
+    return cfg
+
+
+def build_adapter(unet, cfg, checkpoint_path, device, dtype):
+    """Build the HDIPAdapter for `cfg`'s variant and load `checkpoint_path`.
+
+    Returns (adapter, hd_attn_procs) where `hd_attn_procs` is a snapshot
+    of the UNet's attn_processors *after* HDAttnProcessor install — used
+    by the eval loop to restore HD processors after rendering the
+    `vanilla` panel (which temporarily swaps in the pristine procs).
+    """
+    adapter, _ = build_model(unet, cfg)
+    hd_attn_procs = dict(unet.attn_processors)
+    sd = torch.load(checkpoint_path, map_location="cpu")
+    adapter.load_state_dict_for_save(sd, strict=True)
+    adapter.to(device, dtype=dtype)
+    adapter.eval()
+    return adapter, hd_attn_procs
 
 
 _PARQUET_KEY_URL_CACHE: dict = {}
@@ -289,17 +325,20 @@ def _label_image(img, title, caption):
 
 def main():
     args = parse_args()
+    cfg = load_eval_cfg(args)
+    base = cfg["pretrained"]["base_model"]
+    eval_scale = float(cfg["model"].get("scale", 1.0))
     device = torch.device(args.device)
     dtype = torch.float16
     out_dir = Path(args.out_dir)
     (out_dir / "individual").mkdir(parents=True, exist_ok=True)
 
     # Frozen SD v1.5 stack
-    tokenizer = CLIPTokenizer.from_pretrained(args.base, subfolder="tokenizer")
-    text_encoder = CLIPTextModel.from_pretrained(args.base, subfolder="text_encoder").to(device, dtype=dtype)
-    vae = AutoencoderKL.from_pretrained(args.base, subfolder="vae").to(device, dtype=dtype)
-    unet = UNet2DConditionModel.from_pretrained(args.base, subfolder="unet").to(device, dtype=dtype)
-    scheduler = DDIMScheduler.from_pretrained(args.base, subfolder="scheduler")
+    tokenizer = CLIPTokenizer.from_pretrained(base, subfolder="tokenizer")
+    text_encoder = CLIPTextModel.from_pretrained(base, subfolder="text_encoder").to(device, dtype=dtype)
+    vae = AutoencoderKL.from_pretrained(base, subfolder="vae").to(device, dtype=dtype)
+    unet = UNet2DConditionModel.from_pretrained(base, subfolder="unet").to(device, dtype=dtype)
+    scheduler = DDIMScheduler.from_pretrained(base, subfolder="scheduler")
     for m in (text_encoder, vae, unet):
         m.eval(); m.requires_grad_(False)
 
@@ -308,27 +347,7 @@ def main():
     # stock SD v1.5 (no HDAttnProcessor touching cross-attn at all).
     vanilla_attn_procs = dict(unet.attn_processors)
 
-    # Adapter
-    num_tokens_per_prop = [args.num_queries] * len(PROPERTY_NAMES)
-    resampler_bank = PropertyResamplerBank(
-        property_names=PROPERTY_NAMES,
-        dim=unet.config.cross_attention_dim,
-        depth=args.resampler_depth,
-        heads=args.resampler_heads,
-        num_queries=args.num_queries,
-        ff_mult=args.resampler_ff_mult,
-    )
-    adapter_modules = install_hd_adapter(
-        unet, property_names=PROPERTY_NAMES,
-        num_tokens_per_prop=num_tokens_per_prop,
-        scale=args.scale, warm_start=False,
-    )
-    hd_attn_procs = dict(unet.attn_processors)
-    adapter = HDIPAdapter(unet=unet, resampler_bank=resampler_bank, adapter_modules=adapter_modules)
-    sd = torch.load(args.checkpoint, map_location="cpu")
-    adapter.load_state_dict_for_save(sd, strict=True)
-    adapter.to(device, dtype=dtype)
-    adapter.eval()
+    adapter, hd_attn_procs = build_adapter(unet, cfg, args.checkpoint, device, dtype)
 
     # One sample's features + caption
     shard = torch.load(args.shard, map_location="cpu", weights_only=False)
@@ -383,14 +402,14 @@ def main():
                 keep = [variant]
             if variant == "all_0":
                 pf = _mask_prop_feats(prop_feats_full, [])
-                scale_map = {p: args.scale for p in PROPERTY_NAMES}
+                scale_map = {p: eval_scale for p in PROPERTY_NAMES}
             else:
                 pf = _mask_prop_feats(prop_feats_full, keep)
                 # Drive disentanglement directly via per-head scales: only
                 # the kept properties contribute to cross-attn; the rest
                 # get scale 0 so their resampler ghost tokens are nulled.
                 scale_map = {
-                    p: args.scale if p in keep else 0.0 for p in PROPERTY_NAMES
+                    p: eval_scale if p in keep else 0.0 for p in PROPERTY_NAMES
                 }
             set_hd_scale(unet, scale_map)
             latents = generate(
@@ -399,7 +418,7 @@ def main():
                 steps=args.steps, guidance=args.guidance, seed=args.seed,
                 device=device, dtype=dtype,
             )
-            set_hd_scale(unet, args.scale)
+            set_hd_scale(unet, eval_scale)
         # VAE shuttled to GPU only during decode to save memory on small GPUs.
         vae.to(device)
         img = decode(vae, latents)

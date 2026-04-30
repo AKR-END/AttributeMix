@@ -12,10 +12,15 @@ extraction:
   output_dtype: "float16"
 
 grouping:
-  text_bank_path: "data/text_descriptions/image_descriptions_general.txt"
-  property_names: ["shape", "color", "texture", "scene"]
-  num_probe_images: 2000
-  max_basis_per_head: 20
+  # Concat the paper bank with our property-specific supplement so each
+  # candidate subspace is densely covered. To produce:
+  #   cat data/text_descriptions/image_descriptions_general.txt \
+  #       data/text_descriptions/property_supplements.txt \
+  #     > data/text_descriptions/image_descriptions_probe.txt
+  text_bank_path: "data/text_descriptions/image_descriptions_probe.txt"
+  property_names: ["shape", "color", "scene", "style", "lighting", "composition", "count", "size"]
+  num_probe_images: 10000
+  max_basis_per_head: 60
   # bucket_method:
   #   "anchors_only" — only the ~5 Table-2 heads contribute (strict paper)
   #   "keyword"      — anchors + lexical keyword matching (legacy, brittle)
@@ -30,8 +35,10 @@ grouping:
   # Per-property head-count cap (counts include Table 2 anchors). Excess
   # non-anchor heads with lowest similarity to the property centroid are
   # demoted to 'ignore'. Properties not listed are uncapped.
-  max_heads_per_property:
-    scene: 4
+  # Probing the 8-property set: leave caps off so we can see how many heads
+  # naturally bucket per property. Tighten after seeing the histogram.
+  # max_heads_per_property:
+  #   scene: 4
   # Legacy keyword controls (only used when bucket_method == "keyword").
   include_keyword_matched: true
   keyword_top_k: 5
@@ -42,8 +49,8 @@ data:
   min_aesthetic_score: 5.0
   image_size: 224
   vae_image_size: 512
-  raw_data_dir: "/ssd_scratch/akr/data/laion-aesthetics"
-  features_dir: "/ssd_scratch/akr/data/features_paper"
+  raw_data_dir: "/ssd_scratch/akr/laion-aesthetics"
+  features_dir: "/ssd_scratch/akr/features_paper_8"
   num_workers: 4
   batch_size: 8
   max_samples: 100000

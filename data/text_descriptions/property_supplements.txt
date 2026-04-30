@@ -1,0 +1,399 @@
+A red object
+A blue object
+A green object
+A yellow object
+A pink object
+A purple object
+A teal object
+A turquoise object
+A maroon object
+A burgundy object
+A navy blue object
+A forest green object
+A lime green object
+A beige object
+A cream colored object
+A coral colored object
+A salmon pink object
+A lavender object
+A mint green object
+A peach colored object
+A sky blue object
+A crimson red object
+A scarlet object
+A magenta object
+A khaki object
+A olive green object
+A mustard yellow object
+A copper colored object
+A bronze colored object
+A platinum object
+A pearl white object
+A neon pink object
+A neon green object
+A fluorescent yellow object
+An iridescent object
+A holographic object
+A matte black surface
+A glossy red surface
+A pastel pink palette
+A pastel blue palette
+A pastel yellow palette
+A monochromatic blue scheme
+A duotone palette
+A high saturation image
+A desaturated image
+A muted earth-tone palette
+A warm autumn palette
+A cool winter palette
+A bright spring palette
+A summer color palette
+Vibrant tropical colors
+Sepia toned image
+Black and white only
+Grayscale image
+A two-tone image
+A vivid neon palette
+Earth tones dominant
+A pastel palette
+Bold primary colors
+Complementary color contrast
+Analogous color harmony
+Triadic color scheme
+A gradient blending two colors
+A rainbow gradient
+A sunset gradient
+A monochrome cyan image
+A monochrome amber image
+Warm reds and oranges
+Cool blues and purples
+Soft pinks and creams
+Deep maroons and browns
+A pale washed out palette
+A high-contrast color scheme
+An oil painting on canvas
+A traditional oil portrait
+A landscape oil painting
+A still life oil painting
+A watercolor painting on paper
+A loose watercolor wash
+A detailed watercolor portrait
+A botanical watercolor study
+A pencil sketch on paper
+A graphite drawing
+A loose pencil study
+A detailed pencil portrait
+A charcoal drawing on paper
+A charcoal still life
+An ink drawing
+A pen and ink illustration
+A traditional Chinese ink painting
+A pastel drawing
+A soft pastel landscape
+A digital illustration
+A digital painting
+A digital concept art piece
+A digital character design
+A 3D rendered scene
+A 3D rendered character
+A photorealistic 3D render
+A stylized 3D render
+A vector illustration
+A flat vector design
+A vector portrait
+A pixel art scene
+A retro pixel art game screenshot
+A low-poly 3D render
+A photograph
+A documentary photograph
+A street photograph
+A studio photograph
+A black and white film photograph
+A polaroid photo
+A vintage film photograph
+A film still from a movie
+A cinematic still
+An impressionist painting in the style of Monet
+A surrealist painting
+A cubist painting
+A pop art illustration
+A minimalist line drawing
+A renaissance oil painting
+A baroque painting
+A romantic landscape painting
+A comic book panel
+A manga page
+An anime illustration
+A stained glass window
+A mosaic artwork
+A vintage propaganda poster
+A retro travel poster
+Graffiti street art
+A spray paint mural
+A wood block print
+A linocut print
+An etching
+A lithograph
+A psychedelic poster art
+An art nouveau poster
+An art deco illustration
+Bright daylight outdoors
+Direct overhead sunlight
+Diffuse overcast daylight
+A cloudy day with soft light
+Soft morning light through windows
+Golden hour outdoor lighting
+Sunset over the horizon
+Pink and orange dusk lighting
+Twilight blue hour lighting
+Dawn light at sunrise
+Cool morning fog lighting
+Moonlit night scene
+Starlit night with subtle ambient light
+Pitch dark with single light source
+Candlelit dinner scene
+Warm fireplace lighting
+Tungsten incandescent room lighting
+Fluorescent overhead lighting
+Cool LED office lighting
+Neon signs lighting a street
+Stage spotlights on performer
+Studio softbox even lighting
+Studio rim light from behind
+High-contrast chiaroscuro lighting
+Low-key dark mood lighting
+High-key bright airy lighting
+Backlit silhouette against sun
+Backlit subject with halo glow
+Side lighting with shadows
+Underwater blue ambient lighting
+Light filtering through forest canopy
+Stained glass colored light beams
+Lightning illuminating a dark sky
+Strong shadows on a wall
+Soft diffused window light
+Open shade outdoor lighting
+Reflected light on a face
+Specular highlights on metal
+Cinematic dramatic lighting
+Foggy diffuse atmosphere
+Hazy sunlight through dust
+Northern aurora borealis lighting
+Christmas string lights illumination
+Police car flashing lights
+Subway tunnel artificial lighting
+Concert stage lights with fog
+Sunlit beach scene
+A close-up portrait shot
+An extreme macro close-up
+A medium portrait shot
+A medium full shot
+A wide environmental shot
+A wide-angle landscape vista
+A long lens telephoto compression
+An aerial drone shot from above
+A bird's-eye view
+A top-down flat lay
+A low angle hero shot
+A worm's-eye view from below
+A first-person point of view
+An over-the-shoulder framing
+A Dutch tilted angle
+A symmetrical centered composition
+A rule of thirds composition
+An asymmetrical balanced composition
+Leading lines drawing the eye
+A framing within a frame composition
+A panoramic ultra-wide shot
+A square format composition
+A vertical portrait orientation
+A horizontal landscape orientation
+A fisheye distorted view
+A subject filling the entire frame
+A small subject with negative space
+A minimal composition with empty space
+A busy crowded composition
+A diagonal dynamic composition
+Foreground midground background layers
+A through-the-window framing
+A reflection composition
+A shallow depth of field with bokeh
+A deep depth of field everything sharp
+A motion blur action shot
+A long exposure with light trails
+A high-key minimal composition
+A pattern repetition composition
+Radial symmetry composition
+A natural framing through foliage
+A single isolated object
+A solitary lone figure
+A pair of objects together
+Two figures side by side
+A small group of three people
+A trio of friends
+A handful of items scattered
+A few books on a shelf
+Several glasses on a table
+Multiple flowers in a bouquet
+A dozen eggs in a carton
+A row of trees lining a road
+A line of cars in traffic
+A stack of pancakes
+A pile of leaves
+A heap of clothes
+A scattered handful of coins
+Numerous birds flying together
+A flock of birds in flight
+A swarm of insects buzzing
+A school of fish swimming
+A herd of cattle grazing
+A pack of wolves
+A pride of lions
+A pod of dolphins
+A forest of dense trees
+A field of wildflowers
+A meadow of grass blades
+A cluster of grapes
+A bouquet of flowers
+A bunch of bananas
+A dense crowd of people
+A bustling marketplace crowd
+A concert audience packed in
+A stadium full of fans
+A subway car packed with commuters
+An empty deserted street
+An empty room with no people
+A vacant landscape
+An infinite array of stars
+Galaxy of countless stars
+A million tiny grains of sand
+Endless rows of crops
+A vast multitude of objects
+A microscopic mite
+A tiny insect on a leaf
+A miniature toy car
+A thumb-sized figurine
+A doll house sized model
+A small handheld phone
+A pocket sized notebook
+A book on a desk
+A laptop on a table
+A bicycle parked on the street
+A medium sized chair
+A standard car
+A life-sized statue
+A grown adult standing
+A person of average height
+A two story house
+A larger than average dog
+An oversized teddy bear
+A large industrial machine
+A truck on the road
+A bus parked at a stop
+A small house in the suburbs
+A multi-story building
+A tall apartment block
+A high-rise office building
+A skyscraper towering above
+A massive cathedral interior
+A grand opera house
+A colossal stone monument
+A gigantic statue
+A huge dam structure
+An enormous bridge spanning a bay
+An immense mountain range
+A vast desert expanse
+An endless ocean horizon
+A sprawling metropolis cityscape
+A planet seen from space
+A galaxy of stars
+A small subject dwarfed by mountains
+A figure dwarfed by skyscrapers
+A subject filling the frame entirely
+An ant compared to a human hand
+A toy compared to a real object
+A small dog beside a large horse
+A child standing next to an adult
+A close-up of a tiny detail
+A wide shot showing huge scale
+A subject overwhelmed by surrounding scale
+A miniature shown alongside life-sized
+An indoor scene
+An outdoor scene
+A bedroom interior
+A kitchen interior
+A bathroom interior
+A living room interior
+An office interior
+A classroom interior
+A library interior
+A hospital interior
+A church interior
+A mosque interior
+A temple interior
+A museum interior
+A gallery interior
+A restaurant interior
+A cafe interior
+A bar interior
+A nightclub interior
+A theater interior
+A subway station interior
+An airport terminal interior
+A factory interior
+A warehouse interior
+A store interior
+A garage interior
+A barn interior
+A greenhouse interior
+A studio interior
+A workshop interior
+A laboratory interior
+An attic interior
+A basement interior
+A castle interior
+A palace interior
+A cathedral interior
+An urban cityscape
+A suburban neighborhood
+A rural farmland
+A coastal beach
+A rocky coastline
+A sandy desert
+A snowy tundra
+A tropical jungle
+A temperate forest
+A pine forest
+A bamboo forest
+A meadow with wildflowers
+A grassland savannah
+A wetland marsh
+A river valley
+A mountain peak
+A mountain pass
+A canyon gorge
+A glacier landscape
+An iceberg in the ocean
+A volcanic landscape
+A geothermal landscape
+A coral reef underwater
+An ocean horizon
+A lake shore
+A river bank
+A pond surface
+A waterfall scene
+A garden landscape
+A vineyard landscape
+An orchard
+A rice paddy field
+A wheat field
+A flower field
+A park scene
+A playground
+A football field
+A sports stadium
+A construction site
+A junkyard
+A railway track
+A highway road
+A bridge over water
