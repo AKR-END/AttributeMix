@@ -28,5 +28,5 @@ cd /home2/akr/HD-CLIP-Gen
 CONFIG="${CONFIG:-feature_extract/default.yaml}"
 SHARD_SIZE="${SHARD_SIZE:-1000}"
 
-python feature_extract/extract_features.py --config "$CONFIG" --shard-size "$SHARD_SIZE"
+python feature_extract/extract_features.py --config "$CONFIG" --shard-size "$SHARD_SIZE" --start-shard 151 --num-shards 2 --skip-probing
 

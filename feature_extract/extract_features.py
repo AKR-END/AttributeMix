@@ -129,6 +129,18 @@ def main():
     )
     parser.add_argument("--skip-probing", action="store_true")
     parser.add_argument("--shard-size", type=int, default=1000)
+    parser.add_argument(
+        "--start-shard", type=int, default=0,
+        help="Resume: skip the first start-shard * shard-size images per rank "
+             "and start the shard counter at this index. Use to continue a run "
+             "that crashed mid-write without redoing earlier shards.",
+    )
+    parser.add_argument(
+        "--num-shards", type=int, default=None,
+        help="If set, stop after writing this many NEW shards (not counting "
+             "any skipped via --start-shard). Combine with --start-shard to "
+             "redo only the failed tail of an earlier run.",
+    )
     args = parser.parse_args()
 
     with open(args.config) as f:
@@ -192,13 +204,21 @@ def main():
         shuffle=False,
     )
 
-    shard_idx = 0
+    shard_idx = args.start_shard
     shard_data = {prop: [] for prop in property_names}
     shard_data["latents"] = []
     shard_keys: list = []
     shard_count = 0
-    total_images = 0
+    total_images = args.start_shard * args.shard_size  # bookkeeping for log lines
+    images_to_skip = args.start_shard * args.shard_size
+    my_images_seen = 0  # images this rank has iterated past so far
     start_time = time.time()
+
+    if args.start_shard > 0:
+        log(rank, f"Resuming: shard counter starts at {args.start_shard}, "
+                  f"skipping the first {images_to_skip} per-rank images.")
+    if args.num_shards is not None:
+        log(rank, f"Will stop after writing {args.num_shards} new shards.")
 
     log(rank, "Starting paper-faithful feature extraction...")
 
@@ -209,6 +229,12 @@ def main():
 
         if batch_idx % world_size != rank:
             continue
+
+        B = clip_batch.shape[0]
+        if my_images_seen + B <= images_to_skip:
+            my_images_seen += B
+            continue
+        my_images_seen += B
 
         # c_{i,l,h} per layer: (B, H, 257, 768)
         c_ilh = extractor.extract_c_ilh(clip_batch)
@@ -233,8 +259,8 @@ def main():
         del c_ilh, prop_maps, latents, vae_in
         torch.cuda.empty_cache()
 
-        shard_count += clip_batch.shape[0]
-        total_images += clip_batch.shape[0]
+        shard_count += B
+        total_images += B
 
         if shard_count >= args.shard_size:
             _save_shard(
@@ -250,11 +276,16 @@ def main():
 
             if rank == 0:
                 elapsed = time.time() - start_time
-                ips = total_images / elapsed
+                ips = (total_images - args.start_shard * args.shard_size) / max(elapsed, 1e-6)
                 print(
                     f"  Shard {shard_idx} saved | {total_images} images | "
-                    f"{ips:.1f} img/s | {elapsed:.0f}s elapsed"
+                    f"{ips:.1f} img/s (new) | {elapsed:.0f}s elapsed"
                 )
+
+            if (args.num_shards is not None
+                    and (shard_idx - args.start_shard) >= args.num_shards):
+                log(rank, f"Reached --num-shards={args.num_shards}; stopping.")
+                break
 
     if shard_count > 0:
         _save_shard(

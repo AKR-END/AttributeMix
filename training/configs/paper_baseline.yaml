@@ -1,4 +1,4 @@
-# M2 v3 — Paper baseline (faithful to vanilla IP-Adapter, ip-adapter_sd15).
+# M2 v3 — Paper baseline, K=3 properties (shape, color, lighting).
 #
 # Paper recipe (Ye et al. 2023 §3.1):
 #   - ImageProjModel = Linear(image_emb_dim → 4 * cross_attn_dim) + LayerNorm
@@ -6,9 +6,8 @@
 #   - to_k_ip / to_v_ip Linears initialized from scratch (no warm-start)
 #   - 5% drop image, 5% drop text, independent
 #
-# Generalized to head-decomposed K=4 streams: per-property Linear over each
-# property's CLS at index 0 → 4 tokens per property → 16 tokens added per
-# cross-attn layer total.
+# Head-decomposed K=3 streams: per-property Linear over each property's CLS
+# at index 0 → 4 tokens per property → 12 tokens added per cross-attn layer.
 
 pretrained:
   base_model: "runwayml/stable-diffusion-v1-5"
@@ -16,20 +15,22 @@ pretrained:
 
 model:
   type: "paper_baseline"
-  property_names: [shape, color, texture, scene]
+  property_names: [shape, color, lighting]
   num_queries: 4              # paper: 4 image tokens
   mlp_hidden_mult: 0          # 0 -> single Linear (paper recipe); >0 -> MLP
   scale: 1.0
   warm_start: false           # paper inits to_k_ip/to_v_ip from scratch
 
 data:
-  features_dir: "/ssd_scratch/akr/data/features_paper"
+  features_dir: "/ssd_scratch/akr/features_paper_8"
   shard_pattern: "shard_*.pt"
-  caption_index: "/ssd_scratch/akr/data/features_paper/captions.json"
+  # Build with: python scripts/build_caption_index.py
+  caption_index: "/ssd_scratch/akr/features_paper_8/captions.json"
   max_shards: null
   cache_size: 1
   use_class_token: true       # paper baseline uses pooled CLS only
   use_patch_tokens: false
+  # Held-out val set (exclude from training).
   exclude_shards:
     - "shard_00_00148.pt"
     - "shard_00_00149.pt"
@@ -52,24 +53,28 @@ training:
   lr_scheduler: "constant"
   lr_warmup_steps: 0
   seed: 42
-  # Architecture is paper-faithful; dropout schedule is the v2 disentanglement
-  # one (uniform-over-subsets), applied as scale=0 at the encoder output.
+  # Uniform over 2^K=8 binary subset states for K=3 properties:
+  #   all_on  = 1/8  (keep 3)
+  #   single  = 3/8  (keep 1, drop 2 — 3 ways)
+  #   double  = 3/8  (keep 2, drop 1 — 3 ways)
+  #   all_off = 1/8  (drop 3)
+  # Note: 'triple' from the K=4 schedule is redundant with 'double' for K=3
+  # (both keep K-1), so it's omitted.
   cfg_drop_image: 0.0         # ignored when cfg_drop_subset is set
   cfg_drop_text: 0.10
   cfg_drop_subset:
-    all_on:  0.0625
-    single:  0.25
+    all_on:  0.125
+    single:  0.375
     double:  0.375
-    triple:  0.25
-    all_off: 0.0625
+    all_off: 0.125
 
 logging:
   log_every: 50
   save_every: 2500
   report_to: "wandb"
   wandb_project: "hd-clip-gen"
-  run_name: "v3-paper_baseline-faithful"
+  run_name: "v3-paper_baseline-K3-shape_color_lighting"
 
 paths:
-  output_dir: "/ssd_scratch/eshaansharma/checkpoints/v3_paper_baseline"
+  output_dir: "/scratch/akr/checkpoints/v3_paper_baseline_K3"
   resume_from: null

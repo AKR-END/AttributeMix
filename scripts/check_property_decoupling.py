@@ -42,8 +42,36 @@ def parse_args():
     p.add_argument("--num-samples", type=int, default=64)
     p.add_argument("--max-shards", type=int, default=2,
                    help="Limit shards loaded so init stays fast.")
+    p.add_argument("--property-names", nargs="+", default=None,
+                   help="Property keys to inspect. If omitted, auto-detected "
+                        "from the first shard (any 3-D tensor that's not "
+                        "'latents').")
     p.add_argument("--seed", type=int, default=0)
     return p.parse_args()
+
+
+def autodetect_property_names(features_dir: str) -> list:
+    """Peek the first shard and return all keys whose value is a 3-D tensor
+    (the property-feature layout). Skips 'latents' explicitly."""
+    paths = sorted(Path(features_dir).glob("shard_*.pt"))
+    if not paths:
+        raise FileNotFoundError(f"No shards under {features_dir}")
+    peek = torch.load(str(paths[0]), map_location="cpu",
+                      weights_only=False, mmap=True)
+    props = []
+    keys_seen = list(peek.keys())
+    for k, v in peek.items():
+        if k == "latents":
+            continue
+        if isinstance(v, torch.Tensor) and v.dim() == 3:
+            props.append(k)
+    del peek
+    if not props:
+        raise RuntimeError(
+            f"No property-shaped tensors found in {paths[0].name}; "
+            f"keys = {keys_seen}"
+        )
+    return props
 
 
 def flat_cosine(a: torch.Tensor, b: torch.Tensor) -> float:
@@ -79,8 +107,12 @@ def main():
     args = parse_args()
     torch.manual_seed(args.seed)
 
+    property_names = args.property_names or autodetect_property_names(args.features_dir)
+    print(f"properties (from shard / CLI): {property_names}")
+
     dataset = PropertyShardDataset(
         features_dir=args.features_dir,
+        property_names=property_names,
         max_shards=args.max_shards,
         cache_size=1,
         require_latents=False,
@@ -89,6 +121,10 @@ def main():
     print(f"dataset size (subset): {len(dataset):,}")
     n = min(args.num_samples, len(dataset))
     idxs = torch.randperm(len(dataset))[:n].tolist()
+    # Sort by shard path so each shard loads exactly once even at
+    # cache_size=1 (random access across shards would otherwise thrash the
+    # LRU and reload multi-GB shards hundreds of times).
+    idxs.sort(key=lambda i: dataset.index[i][0])
 
     samples = [dataset[i] for i in idxs]
     props = list(samples[0]["prop_feats"].keys())
@@ -119,7 +155,7 @@ def main():
 
     # Reusable cross-sample pair list (same pairs reused for patch and CLS).
     rng = torch.Generator().manual_seed(args.seed + 1)
-    pair_count = min(64, n * (n - 1) // 2)
+    pair_count = min(1000, n * (n - 1) // 2)
     pairs = []
     while len(pairs) < pair_count:
         i, j = torch.randint(0, n, (2,), generator=rng).tolist()
