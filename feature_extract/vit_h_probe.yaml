@@ -1,0 +1,50 @@
+# Paper-faithful TextSpan probing config for OpenCLIP ViT-H/14 (LAION-2B).
+# Used to probe head→property assignments for the IP-Adapter image encoder
+# (vanilla `ip-adapter_sd15.bin` consumes ViT-H/14, image_emb_dim=1024).
+#
+# This config is intentionally probe-only: it doesn't drive LAION feature
+# shards (no per-image property maps), just produces a textspan fit JSON
+# that experiments/textspan_probe/run.py loads to label heads.
+#
+# Run with:
+#   python feature_extract/probe_only.py \
+#       --config feature_extract/vit_h_probe.yaml \
+#       --output experiments/textspan_probe/fits/textspan_vit_h.json \
+#       --disable-paper-anchors
+
+model:
+  name: "ViT-H-14"
+  pretrained: "laion2b_s32b_b79k"
+  # ViT-H/14: 32 layers, 16 heads, d=1280, d'=1024.
+
+extraction:
+  num_last_layers: 4
+  output_dtype: "float16"
+  # ViT-H last 4 layers = indices 28..31. The paper argues most direct
+  # effect on the image embedding comes from late layers; bumping this
+  # to 8 finds more candidate heads but costs probing time linearly.
+
+grouping:
+  text_bank_path: "data/text_descriptions/image_descriptions_general.txt"
+  # K=3 properties matching training/configs/paper_baseline.yaml — the
+  # subset that empirically decoupled best on M2 features (per
+  # scripts/check_property_decoupling.py block 1 cosines on the 8-property
+  # extraction).
+  # All three exist in feature_extract/textspan.py PROPERTY_ANCHOR_PHRASES,
+  # so probe_only.py needs no runtime phrase injection.
+  property_names: ["shape", "color", "lighting"]
+  num_probe_images: 2000
+  max_basis_per_head: 30
+  bucket_method: "semantic"
+  semantic_top_k: 5
+  # Lower = more permissive; raise to 0.30 if too many heads collapse
+  # into a single property bucket.
+  semantic_min_similarity: 0.20
+  # Best property must beat runner-up by this cosine margin or head goes
+  # to 'ignore'. 0.10 is a reasonable default; raise for stricter buckets.
+  semantic_margin: 0.10
+
+data:
+  raw_data_dir: "/ssd_scratch/akr/laion-aesthetics"
+  batch_size: 16
+  num_workers: 4

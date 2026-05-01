@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(nvidia-smi --query-gpu=name,memory.total --format=csv)",
+      "Bash(bash /home2/eshaan.sharma/HD-CLIP-Gen/scripts/setup_env.sh)",
+      "Bash(conda --version)",
+      "Bash(nvidia-smi --query-gpu=index,name,memory.total,memory.used --format=csv)",
+      "Read(//ssd_scratch/akr/**)",
+      "Read(//ssd_scratch/eshaansharma/**)",
+      "Read(//ssd_scratch/eshaan.sharma/conda_envs/**)",
+      "Bash(python -c \"import torch; print\\('torch', torch.__version__, 'cuda', torch.cuda.is_available\\(\\), 'n_gpu', torch.cuda.device_count\\(\\)\\)\")",
+      "Bash(mkdir -p training/models training/configs evaluation utils)",
+      "Bash(touch training/__init__.py training/models/__init__.py utils/__init__.py evaluation/__init__.py)",
+      "WebFetch(domain:github.com)",
+      "WebSearch",
+      "Bash(chmod +x /home2/eshaan.sharma/HD-CLIP-Gen/experiments/textspan_probe/run.sh)",
+      "Bash(sed -n '1510,1540p' /ssd_scratch/eshaansharma/conda_envs/hdclip/lib/python3.11/site-packages/diffusers/models/embeddings.py)",
+      "Bash(sed -n '2585,2625p' /ssd_scratch/eshaansharma/conda_envs/hdclip/lib/python3.11/site-packages/diffusers/models/embeddings.py)",
+      "Bash(/ssd_scratch/eshaansharma/conda_envs/hdclip/bin/python -c ' *)",
+      "Bash(gh api *)",
+      "WebFetch(domain:yossigandelsman.github.io)",
+      "WebFetch(domain:arxiv.org)"
+    ]
+  }
+}
