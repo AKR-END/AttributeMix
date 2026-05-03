@@ -8,7 +8,7 @@ grid as eval_checkpoint.py (vanilla / none / shape / color / texture /
 scene / all), plus the source image as the leading 'cond' panel.
 
 Usage:
-    python sample_image.py --checkpoint /ssd_scratch/akr/ckpts/checkpoint-45000-ip/adapter.pt --config ../training/configs/ip_plus.yaml --fit /ssd_scratch/akr/features_paper/head_assignments.json --image /home2/akr/HD-CLIP-Gen/data/images/red_flower.png --caption "a football" --out_dir /ssd_scratch/akr/sample_image_out
+    python sample_image.py --checkpoint /scratch/akr/ckpts/checkpoint-22500/adapter.pt --config ../training/configs/paper_baseline.yaml --fit /ssd_scratch/akr/features_paper_8/textspan_fit.json --image /home2/akr/HD-CLIP-Gen/data/images/red_flower.png --caption "a football" --out_dir /scratch/akr/red
 """
 
 import argparse
@@ -25,7 +25,6 @@ from diffusers import AutoencoderKL, DDIMScheduler, UNet2DConditionModel
 from transformers import CLIPTextModel, CLIPTokenizer
 
 from scripts.eval_checkpoint import (
-    PROPERTY_NAMES, VARIANTS,
     _caption_cond, _caption_uncond, _mask_prop_feats,
     _generate_vanilla, generate, decode, _label_image,
     set_hd_scale, load_eval_cfg, build_adapter,
@@ -60,11 +59,20 @@ def parse_args():
     p.add_argument("--device", default="cuda")
     p.add_argument("--symlink", default=None,
                    help="Symlink updated to point at this run's grid.png.")
+    p.add_argument("--variants", nargs="+", default=None,
+                   help="Subset of variants to render. Available: vanilla, "
+                        "none, all_0, all, plus one per trained property "
+                        "(e.g. shape, color, lighting). Default: render all.")
     return p.parse_args()
 
 
-def extract_prop_feats(image_path, fit_path, device, dtype, num_last_layers=4):
+def extract_prop_feats(image_path, fit_path, device, dtype, property_names, num_last_layers=4):
     """Run CLIP-ViT-L/14 + textspan projection on a single image.
+
+    `property_names` is the list of properties the *trained adapter* expects
+    (cfg.model.property_names from the training yaml). The fit JSON may carry
+    a superset (e.g. an 8-property probing run) — we only project onto the
+    subset the model was trained on.
 
     Returns ({prop: (1, T, 768) on `device`/`dtype`}, PIL.Image).
     The CLIP model is dropped before returning so the GPU is free for SD.
@@ -84,10 +92,12 @@ def extract_prop_feats(image_path, fit_path, device, dtype, num_last_layers=4):
     extractor = CLSContributionExtractor(ext_cfg)
 
     fit_result = PaperTextSpan.load(fit_path)
-    property_names = fit_result["config"]["property_names"]
-    if list(property_names) != list(PROPERTY_NAMES):
+    fit_props = fit_result["config"]["property_names"]
+    missing = [p for p in property_names if p not in fit_props]
+    if missing:
         raise ValueError(
-            f"Fit property_names {property_names} != expected {PROPERTY_NAMES}"
+            f"Trained model expects properties {property_names}, but the fit at "
+            f"{fit_path} only covers {fit_props}. Missing: {missing}."
         )
 
     # Re-encode the saved text bank with the current CLIP text tower so its
@@ -114,6 +124,7 @@ def extract_prop_feats(image_path, fit_path, device, dtype, num_last_layers=4):
     clip_in = extractor.get_preprocess()(src_img).unsqueeze(0).to(device)
     with torch.no_grad():
         c_ilh = extractor.extract_c_ilh(clip_in)
+        # project_c_ilh_to_properties only computes the listed props.
         prop_maps = project_c_ilh_to_properties(
             c_ilh, fit_result["property_basis"], text_embeddings, property_names,
         )
@@ -135,11 +146,33 @@ def main():
     out_dir = Path(args.out_dir)
     (out_dir / "individual").mkdir(parents=True, exist_ok=True)
 
+    # Properties this checkpoint was trained on, plus the per-property panels
+    # we'll render. Built dynamically so K=3 and K=8 configs both work.
+    property_names = list(cfg["model"]["property_names"])
+    all_variants = ["vanilla", "none", "all_0"] + property_names + ["all"]
+    if args.variants:
+        unknown = [v for v in args.variants if v not in all_variants]
+        if unknown:
+            raise ValueError(
+                f"Unknown variant(s) {unknown}. "
+                f"Available for this checkpoint: {all_variants}"
+            )
+        # Always include vanilla as the reference. cond is added separately
+        # and is always rendered first regardless.
+        variants = list(args.variants)
+        if "vanilla" not in variants:
+            variants = ["vanilla"] + variants
+    else:
+        variants = all_variants
+    print(f"Properties from cfg: {property_names}")
+    print(f"Rendering variants:  {variants}")
+
     # Stage 1: extract prop_feats from the user image. Done first so the
     # CLIP-ViT-L/14 is freed before the SD stack lands on the GPU.
     print(f"Extracting per-property features from {args.image}", flush=True)
     prop_feats_full, src_img = extract_prop_feats(
         args.image, args.fit, device, dtype,
+        property_names=property_names,
         num_last_layers=args.num_last_layers,
     )
     print(f"  prop_feats shapes: "
@@ -171,7 +204,7 @@ def main():
     panels.append(_label_image(src_resized, f"cond ({Path(args.image).name})", caption))
     print("  panel 'cond' done", flush=True)
 
-    for variant in VARIANTS:
+    for variant in variants:
         if variant == "vanilla":
             unet.set_attn_processor(dict(vanilla_attn_procs))
             latents = _generate_vanilla(
@@ -184,18 +217,18 @@ def main():
             if variant == "none":
                 keep = []
             elif variant == "all":
-                keep = PROPERTY_NAMES
+                keep = property_names
             elif variant == "all_0":
                 keep = []
             else:
                 keep = [variant]
             if variant == "all_0":
                 pf = _mask_prop_feats(prop_feats_full, [])
-                scale_map = {p: eval_scale for p in PROPERTY_NAMES}
+                scale_map = {p: eval_scale for p in property_names}
             else:
                 pf = _mask_prop_feats(prop_feats_full, keep)
                 scale_map = {
-                    p: eval_scale if p in keep else 0.0 for p in PROPERTY_NAMES
+                    p: eval_scale if p in keep else 0.0 for p in property_names
                 }
             set_hd_scale(unet, scale_map)
             latents = generate(
