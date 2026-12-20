@@ -1,7 +1,7 @@
 """
 PropertyShardDataset — streams M1's per-property feature shards from disk.
 
-Current shard format (M2_INPUT.md §1, as of commit 7c08c53):
+Current shard format (docs/M2_INPUT.md §1, as of commit 7c08c53):
 
     /ssd_scratch/akr/features/shard_<rank:02d>_<idx:05d>.pt
     -> {

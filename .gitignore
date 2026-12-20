@@ -223,3 +223,17 @@ wandb/
 # Notebooks scratch
 scratch/
 *.ipynb
+
+# Local files
+.DS_Store
+.env.*
+!.env.example
+*.py[cod]
+.venv/
+.ipynb_checkpoints/
+
+# Local files
+.claude/
+/checkpoints/
+/wandb/
+/mixed.png

@@ -280,7 +280,7 @@ def main():
             prop_feats = {
                 p: v.to(accelerator.device) for p, v in batch["prop_feats"].items()
             }
-            # Latents are already * scaling_factor per M2_INPUT.md
+            # Latents are already * scaling_factor per docs/M2_INPUT.md
             latents = batch["vae_latent"].to(accelerator.device, dtype=weight_dtype)
             captions = list(batch["caption"])
 

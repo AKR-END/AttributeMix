@@ -23,7 +23,7 @@ data:
   cache_size: 1
 
 training:
-  # Latents are pre-scaled and stored as (4, 64, 64) per M2_INPUT.md §1 -> SD v1.5 @ 512²
+  # Latents are pre-scaled and stored as (4, 64, 64) per docs/M2_INPUT.md §1 -> SD v1.5 @ 512²
   batch_size_per_gpu: 4
   grad_accum_steps: 4     # effective batch = 4 gpus * 4 * 4 = 64
   # num_workers: 2 × 4 ranks × 1 shard × 1.5 GB = 12 GB dataset RAM.
