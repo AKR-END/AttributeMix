@@ -1,4 +1,4 @@
-# HD-CLIP-Gen · Disentangled Visual Conditioning for Image Generation
+# AttributeMix · Disentangled Visual Conditioning for Image Generation
 
 Can a generated image borrow its shape from one reference and its color from another? This project separates **shape, color, texture and scene** into four conditioning streams for Stable Diffusion 1.5.
 
